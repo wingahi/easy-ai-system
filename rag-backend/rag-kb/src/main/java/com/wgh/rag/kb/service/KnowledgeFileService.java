@@ -7,6 +7,7 @@ import com.wgh.rag.common.result.PageResult;
 import com.wgh.rag.common.result.ResultCode;
 import com.wgh.rag.common.security.TenantContext;
 import com.wgh.rag.data.scope.DataScopeGuard;
+import com.wgh.rag.data.tenant.TenantTransactionTemplate;
 import com.wgh.rag.execution.api.ExecutionFacade;
 import com.wgh.rag.execution.error.ExecutionCancelledException;
 import com.wgh.rag.execution.error.LeaseLostException;
@@ -52,6 +53,7 @@ import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.*;
+import java.util.function.Supplier;
 
 /**
  * 知识库文件管理服务
@@ -91,6 +93,13 @@ public class KnowledgeFileService {
      */
     @Autowired(required = false)
     private KeywordIndexMaintenanceRouter keywordIndexMaintenance;
+
+    /**
+     * 租户事务模板：后台线程读写的短事务（只包 DB 操作，不包解析/向量化长调用）。
+     * 字段注入避免改变既有构造器签名（单测直接 new 时不注入，退化为直接执行）。
+     */
+    @Autowired(required = false)
+    private TenantTransactionTemplate tenantTransactions;
 
     /** 调度中心开关：开启时入库/重建走后台作业，关闭时保留原有本地线程池。 */
     @Value("${wgh.scheduler.enabled:true}")
@@ -420,18 +429,22 @@ public class KnowledgeFileService {
         Long kbId = plan.kb().getId();
         ExecutionFacade facade = executionFacade();
         if (facade != null) {
+            String tenantId = TenantContext.tenantIdOrDefault();
             try {
-                ExecutionHandle handle = facade.submit(ExecutionRequest.builder(KbJobTypes.REBUILD, ExecutionLane.BACKGROUND)
+                ExecutionRequest request = ExecutionRequest.builder(KbJobTypes.REBUILD, ExecutionLane.BACKGROUND)
+                        .tenant(tenantId)
                         .bizKey("kb-rebuild:" + kbId + ":" + plan.targetCollection())
                         .payload(rebuildPayload(plan))
-                        .build());
+                        .build();
+                ExecutionHandle handle = callInNewTransaction(tenantId, () -> facade.submit(request));
                 log.info("知识库重建已提交后台作业 kbId={} executionId={}", kbId, handle.executionId());
                 return;
             } catch (RuntimeException e) {
                 log.warn("知识库重建提交调度中心失败，回退本地线程池 kbId={} error={}", kbId, e.getMessage());
             }
         }
-        FILE_PROCESSOR.submit(() -> runRebuild(plan));
+        // 回退本地线程池同样要继承提交线程的登录/租户上下文，否则重建写库会被 RLS 过滤
+        FILE_PROCESSOR.submit(com.wgh.rag.common.security.AuthContextPropagation.wrap(() -> runRebuild(plan)));
     }
 
     /** 调度中心门面；关闭调度或未装配时返回 {@code null}，由调用方回退本地线程池。 */
@@ -440,6 +453,16 @@ public class KnowledgeFileService {
             return null;
         }
         return executionFacadeProvider.getIfAvailable();
+    }
+
+    /** 当前租户下的短事务（未装配模板时直接执行，兼容单测直接 new）。 */
+    private <T> T inTenantTransaction(boolean readOnly, Supplier<T> action) {
+        return tenantTransactions == null ? action.get() : tenantTransactions.execute(readOnly, action);
+    }
+
+    /** 指定租户的独立新事务（REQUIRES_NEW），用于事务提交回调内继续写库。 */
+    private <T> T callInNewTransaction(String tenantId, Supplier<T> action) {
+        return tenantTransactions == null ? action.get() : tenantTransactions.executeNewTx(tenantId, action);
     }
 
     private Map<String, Object> rebuildPayload(KnowledgeBaseService.RebuildPlan plan) {
@@ -489,8 +512,10 @@ public class KnowledgeFileService {
         int processed = 0;
         boolean success = true;
         try {
-            List<KnowledgeFile> files = fileMapper.selectList(new LambdaQueryWrapper<KnowledgeFile>()
-                    .eq(KnowledgeFile::getKnowledgeBaseId, kb.getId()));
+            // 作业线程无事务：裸读 wgh_knowledge_file 会被 RLS 过滤成 0 个文件，重建会“成功”但产出空集合
+            List<KnowledgeFile> files = inTenantTransaction(true, () -> fileMapper.selectList(
+                    new LambdaQueryWrapper<KnowledgeFile>()
+                            .eq(KnowledgeFile::getKnowledgeBaseId, kb.getId())));
             for (KnowledgeFile file : files) {
                 cancellationCheck.run();
                 heartbeat.run();
@@ -616,13 +641,18 @@ public class KnowledgeFileService {
     private void submitFileProcess(Long fileId, Long kbId, int version) {
         ExecutionFacade facade = executionFacade();
         if (facade != null) {
+            String tenantId = TenantContext.tenantIdOrDefault();
             try {
-                ExecutionHandle handle = facade.submit(ExecutionRequest.builder(
+                ExecutionRequest request = ExecutionRequest.builder(
                                 KbJobTypes.FILE_PROCESS, ExecutionLane.BACKGROUND)
+                        .tenant(tenantId)
                         .bizKey("kb-file:" + fileId + ":" + version)
                         .payload(Map.of(KbJobTypes.PAYLOAD_FILE_ID, String.valueOf(fileId),
                                 KbJobTypes.PAYLOAD_KB_ID, String.valueOf(kbId)))
-                        .build());
+                        .build();
+                // 该方法在 afterCommit 中执行：旧事务已提交但连接仍绑定，REQUIRED 会加入旧连接且 GUC 已失效，
+                // 写 wgh_execution_job 会被 RLS 拒绝，因此用独立新事务重新下发租户 GUC。
+                ExecutionHandle handle = callInNewTransaction(tenantId, () -> facade.submit(request));
                 log.info("文件处理已提交后台作业 fileId={} executionId={}", fileId, handle.executionId());
                 return;
             } catch (RuntimeException e) {
@@ -632,8 +662,9 @@ public class KnowledgeFileService {
         // 本地兜底线程池不继承请求线程上下文：提交时冻结租户，执行前恢复，避免向量 metadata 租户标记丢失
         FILE_PROCESSOR.submit(com.wgh.rag.common.security.AuthContextPropagation.wrap(() -> {
             try {
-                KnowledgeFile latest = fileMapper.selectById(fileId);
-                KnowledgeBase kb = latest == null ? null : kbService.getById(kbId);
+                KnowledgeFile latest = inTenantTransaction(true, () -> fileMapper.selectById(fileId));
+                KnowledgeBase kb = latest == null ? null
+                        : inTenantTransaction(true, () -> kbService.getById(kbId));
                 if (latest == null || kb == null) {
                     log.warn("文件或知识库已不存在，跳过后台处理 fileId={} kbId={}", fileId, kbId);
                     return;
@@ -650,12 +681,12 @@ public class KnowledgeFileService {
      * <p>文件已被删除时直接跳过，视为幂等完成。</p>
      */
     public void processFileJob(Long fileId, Long kbId) throws Exception {
-        KnowledgeFile file = fileMapper.selectById(fileId);
+        KnowledgeFile file = inTenantTransaction(true, () -> fileMapper.selectById(fileId));
         if (file == null) {
             log.warn("文件已不存在，跳过处理 fileId={}", fileId);
             return;
         }
-        KnowledgeBase kb = kbService.getById(kbId);
+        KnowledgeBase kb = inTenantTransaction(true, () -> kbService.getById(kbId));
         if (kb == null) {
             log.warn("知识库已不存在，跳过文件处理 fileId={} kbId={}", fileId, kbId);
             return;
@@ -700,7 +731,7 @@ public class KnowledgeFileService {
         File parsedFile = null;
         try {
             file.setStatus("PROCESSING");
-            fileMapper.updateById(file);
+            inTenantTransaction(false, () -> fileMapper.updateById(file));
 
             parsedFile = materializeToTempFile(file.getFilePath(), file.getFileType());
             List<String> paragraphs = documentParser.parse(parsedFile, file.getFileType());
@@ -752,9 +783,12 @@ public class KnowledgeFileService {
 
             file.setChunkCount(toInsert.size());
             file.setStatus("SUCCESS");
-            fileMapper.updateById(file);
-            // 解析完成后回填当前版本的快照，版本历史的段落数才与文件实际 chunk 数一致
-            upsertVersionSnapshot(file, "SUCCESS");
+            inTenantTransaction(false, () -> {
+                fileMapper.updateById(file);
+                // 解析完成后回填当前版本的快照，版本历史的段落数才与文件实际 chunk 数一致
+                upsertVersionSnapshot(file, "SUCCESS");
+                return null;
+            });
 
             kbService.updateCounts(kb.getId());
             log.info("文件处理完成: {} -> {} chunks（去重跳过 {}）", file.getFileName(), toInsert.size(), skipped);
@@ -763,8 +797,11 @@ public class KnowledgeFileService {
             log.error("文件处理失败: {}", file.getFileName(), e);
             file.setStatus("FAILED");
             file.setErrorMessage(e.getMessage());
-            fileMapper.updateById(file);
-            upsertVersionSnapshot(file, "FAILED");
+            inTenantTransaction(false, () -> {
+                fileMapper.updateById(file);
+                upsertVersionSnapshot(file, "FAILED");
+                return null;
+            });
             throw e;
         } finally {
             deleteTempQuietly(parsedFile);

@@ -47,6 +47,21 @@ public class KnowledgeBaseService {
     @Autowired(required = false)
     private KeywordIndexMaintenanceRouter keywordIndexMaintenance;
 
+    /**
+     * 租户事务模板：重建受理等调用方无事务的入口，短事务只包 DB 操作。
+     * 字段注入避免改变既有构造器签名（单测直接 new 时不注入，退化为直接执行）。
+     */
+    @Autowired(required = false)
+    private com.wgh.rag.data.tenant.TenantTransactionTemplate tenantTransactions;
+
+    private <T> T inTenantRead(java.util.function.Supplier<T> action) {
+        return tenantTransactions == null ? action.get() : tenantTransactions.execute(true, action);
+    }
+
+    private <T> T inTenantWrite(java.util.function.Supplier<T> action) {
+        return tenantTransactions == null ? action.get() : tenantTransactions.execute(false, action);
+    }
+
     @Transactional(readOnly = true)
     public PageResult<KnowledgeBase> page(Long page, Long size, String keyword) {
         return DataScopeContext.runWithScope(() -> {
@@ -151,7 +166,7 @@ public class KnowledgeBaseService {
      * 重建成功后才切换指针并清理旧表，失败则清理半成品目标表、保留旧数据。
      */
     public RebuildPlan claimRebuild(Long kbId) {
-        KnowledgeBase kb = kbMapper.selectById(kbId);
+        KnowledgeBase kb = inTenantRead(() -> kbMapper.selectById(kbId));
         if (kb == null) {
             throw new BusinessException(ResultCode.RESOURCE_NOT_FOUND, "知识库不存在");
         }
@@ -166,11 +181,11 @@ public class KnowledgeBaseService {
             throw new BusinessException("嵌入模型未配置向量维度: " + targetModelId);
         }
 
-        int total = countFiles(kbId);
+        int total = inTenantRead(() -> countFiles(kbId));
         String targetCollection = "wgh_kb_" + kbId + "_" + System.currentTimeMillis();
         vectorStoreService.ensureCollection(targetCollection, dimension);
 
-        int claimed = kbMapper.update(null, new LambdaUpdateWrapper<KnowledgeBase>()
+        int claimed = inTenantWrite(() -> kbMapper.update(null, new LambdaUpdateWrapper<KnowledgeBase>()
                 .eq(KnowledgeBase::getId, kbId)
                 .and(w -> w.isNull(KnowledgeBase::getRebuildStatus)
                         .or().ne(KnowledgeBase::getRebuildStatus, "RUNNING"))
@@ -178,7 +193,7 @@ public class KnowledgeBaseService {
                 .set(KnowledgeBase::getRebuildTotal, total)
                 .set(KnowledgeBase::getRebuildProcessed, 0)
                 .set(KnowledgeBase::getPendingCollection, targetCollection)
-                .set(KnowledgeBase::getPendingEmbeddingModelId, targetModelId));
+                .set(KnowledgeBase::getPendingEmbeddingModelId, targetModelId)));
         if (claimed == 0) {
             vectorStoreService.dropCollection(targetCollection);
             if (keywordIndexMaintenance != null) {
@@ -198,13 +213,13 @@ public class KnowledgeBaseService {
         return new RebuildPlan(kb, targetCollection, targetModelId, dimension);
     }
 
-    /** 更新重建进度（N/M），供前端轮询 */
+    /** 更新重建进度（N/M），供前端轮询。作业线程无事务，写 RLS 表必须走租户写事务。 */
     public void updateRebuildProgress(Long kbId, int processed, int total) {
         KnowledgeBase patch = new KnowledgeBase();
         patch.setId(kbId);
         patch.setRebuildProcessed(processed);
         patch.setRebuildTotal(total);
-        kbMapper.updateById(patch);
+        inTenantWrite(() -> kbMapper.updateById(patch));
     }
 
     /**
@@ -222,12 +237,16 @@ public class KnowledgeBaseService {
             patch.setDimension(plan.targetDimension());
             // 以新表实际行数回填（重建期间逐个文件 updateCounts 会有新旧表混合的中间值，收尾统一校准）
             patch.setChunkCount(vectorStoreService.countVectors(plan.targetCollection()));
-            kbMapper.updateById(patch);
-            // 清空待生效字段（updateById 无法写 null）
-            kbMapper.update(null, new LambdaUpdateWrapper<KnowledgeBase>()
-                    .eq(KnowledgeBase::getId, kb.getId())
-                    .set(KnowledgeBase::getPendingCollection, null)
-                    .set(KnowledgeBase::getPendingEmbeddingModelId, null));
+            // DB 段走租户写事务；向量表清理等存储操作留在事务外，避免长调用占住连接
+            inTenantWrite(() -> {
+                kbMapper.updateById(patch);
+                // 清空待生效字段（updateById 无法写 null）
+                kbMapper.update(null, new LambdaUpdateWrapper<KnowledgeBase>()
+                        .eq(KnowledgeBase::getId, kb.getId())
+                        .set(KnowledgeBase::getPendingCollection, null)
+                        .set(KnowledgeBase::getPendingEmbeddingModelId, null));
+                return null;
+            });
             String oldCollection = kb.getCollectionName();
             if (oldCollection != null && !oldCollection.equals(plan.targetCollection())) {
                 vectorStoreService.dropCollection(oldCollection);
@@ -241,7 +260,7 @@ public class KnowledgeBaseService {
             log.info("知识库 {} 重建成功: collection {} -> {}，已清理旧表",
                     kb.getId(), oldCollection, plan.targetCollection());
         } else {
-            kbMapper.updateById(patch);
+            inTenantWrite(() -> kbMapper.updateById(patch));
             // 保留 pending_* 便于重试；半成品目标表直接删除，旧 collection 未动
             vectorStoreService.dropCollection(plan.targetCollection());
             if (keywordIndexMaintenance != null) {
@@ -293,6 +312,7 @@ public class KnowledgeBaseService {
         kbMapper.deleteById(id);
     }
 
+    @Transactional(readOnly = true)
     public List<KnowledgeBase> listAll() {
         return DataScopeContext.runWithScope(() -> kbMapper.selectList(new LambdaQueryWrapper<KnowledgeBase>()
                 .eq(KnowledgeBase::getStatus, 1)
@@ -318,6 +338,7 @@ public class KnowledgeBaseService {
     /**
      * 更新知识库文件数和段落数
      */
+    @Transactional
     public void updateCounts(Long kbId) {
         Long fileCount = fileMapper.selectCount(new LambdaQueryWrapper<KnowledgeFile>()
                 .eq(KnowledgeFile::getKnowledgeBaseId, kbId));
