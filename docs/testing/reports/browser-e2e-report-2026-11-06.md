@@ -18,7 +18,7 @@
 | 被测后端（复验） | 重新 `package` 的 `rag-app-1.0.0-SNAPSHOT.jar`（**11-06 18:36**，含 `307508e` 与 `e74f0c2`），8080 / 9090，PID **24167** |
 | 健康检查 | 9090 `/actuator/health` = **200**（db/redis 均 UP）；8080 `/actuator` = **404**（管理端口分离生效） |
 | 数据库 | PostgreSQL 容器 `wgh-rag-postgres`，库 **`wgh_rag_fresh`**（未触碰旧库 `wgh_rag`） |
-| 登录口令 | admin 复验期口令 `Verify123456`；进程 `WGH_INIT_ADMIN_PASSWORD=Verify12345` 仅用于首次初始化 |
+| 登录口令 | admin 复验期口令 `****`；进程 `WGH_INIT_ADMIN_PASSWORD=****` 仅用于首次初始化 |
 | 驱动方式 | Playwright（Chrome channel，headless），Node v24.6.0，脚本位于 `/tmp/wgh-e2e/` |
 | 模型替代 | 真实模型 Key 为占位符，另经**模型管理页面/接口**注册本地 OpenAI 兼容 mock（`127.0.0.1:9101`，E2E-Mock-Embedding / E2E-Mock-Chat）跑通链路 |
 | 知识库 | 初测：E2E云岚知识库（真实模型，id=1）、E2E云岚知识库-Mock（mock，id=2，测试后软删）；复验：E2E-Verify-KB（mock，id=3）；BLOCKED 解除轮：E2E-Blk-知识库（mock，id=4） |
