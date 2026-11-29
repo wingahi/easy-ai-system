@@ -1,8 +1,6 @@
 package com.wgh.rag.data.tenant;
 
 import com.baomidou.mybatisplus.extension.plugins.handler.TenantLineHandler;
-import com.wgh.rag.common.constant.RoleCodes;
-import com.wgh.rag.common.security.LoginUser;
 import com.wgh.rag.common.security.TenantContext;
 import net.sf.jsqlparser.expression.Expression;
 import net.sf.jsqlparser.expression.StringValue;
@@ -18,12 +16,10 @@ import java.util.Set;
  * <ul>
  *   <li>租户只来自 {@link TenantContext}（由可信凭证建立），不读请求参数；</li>
  *   <li>无租户上下文（启动/维护/匿名公开链路）→ 不追加条件，由各入口显式校验；</li>
- *   <li>平台管理员（现有 {@code admin} 角色）→ 不追加条件，保留跨租户运维视图；</li>
- *   <li>仅 {@link TenantTableRegistry} 白名单表参与，平台共享表不受影响。</li>
+ *   <li>平台管理员不再旁路：MyBatis 条件与 RLS 的 {@code app.tenant_id} 保持一致，
+ *       管理员同样只能看到当前租户的业务数据；</li>
+ *   <li>仅 {@link TenantTableRegistry} 白名单表参与，平台表（租户/用户/角色等）不受影响。</li>
  * </ul>
- *
- * <p><b>已知风险</b>：当前 admin 即平台管理员，因此所有 admin 均可跨租户读写；
- * 拆分平台管理员与业务管理员后，应把此处改为按角色权限判断。</p>
  */
 public class TenantLineHandlerImpl implements TenantLineHandler {
 
@@ -44,12 +40,9 @@ public class TenantLineHandlerImpl implements TenantLineHandler {
         if (!TenantTableRegistry.isTenantTable(tableName)) {
             return true;
         }
-        if (TenantContext.get() == null) {
-            return true;
-        }
-        LoginUser loginUser = LoginUser.get();
-        return loginUser != null && loginUser.getRoles() != null
-                && loginUser.getRoles().contains(RoleCodes.ADMIN);
+        // 无租户上下文（启动/维护/匿名公开链路）不追加条件，由入口显式确定归属；
+        // 其余情况（含 admin）一律按当前租户过滤，与 RLS 行为一致。
+        return TenantContext.get() == null;
     }
 
     @Override

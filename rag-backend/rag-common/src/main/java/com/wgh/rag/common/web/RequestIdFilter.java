@@ -1,6 +1,8 @@
 package com.wgh.rag.common.web;
 
 import com.wgh.rag.common.constant.HttpConstants;
+import com.wgh.rag.common.security.LoginUser;
+import com.wgh.rag.common.security.TenantContext;
 import jakarta.servlet.DispatcherType;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -54,9 +56,16 @@ public class RequestIdFilter extends OncePerRequestFilter {
 
         String previous = MDC.get(MDC_KEY);
         MDC.put(MDC_KEY, requestId);
+        // 请求进入先清空线程本地上下文：Tomcat 线程复用可能残留上一个请求的登录态/租户。
+        LoginUser.clear();
+        TenantContext.clear();
         try {
             filterChain.doFilter(request, response);
         } finally {
+            // 最外层过滤器兜底清理：/api/public/** 等免登录链路不经过认证过滤器，
+            // 若不在此清理，线程复用会把上一个登录用户的身份泄漏给匿名请求。
+            LoginUser.clear();
+            TenantContext.clear();
             if (previous != null) {
                 MDC.put(MDC_KEY, previous);
             } else {
