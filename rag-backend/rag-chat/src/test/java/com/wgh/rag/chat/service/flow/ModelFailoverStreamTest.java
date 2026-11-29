@@ -24,6 +24,7 @@ import com.wgh.rag.chat.service.session.ChatMessageStore;
 import com.wgh.rag.chat.service.stream.ChatEventPublisher;
 import com.wgh.rag.chat.service.stream.ChatStreamCancellation;
 import com.wgh.rag.config.property.RagProperties;
+import com.wgh.rag.data.tenant.TenantTransactionTemplate;
 import com.wgh.rag.execution.event.ExecutionStreamSink;
 import com.wgh.rag.kb.mapper.KnowledgeBaseMapper;
 import com.wgh.rag.kb.service.RagRetrieveService;
@@ -48,6 +49,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.transaction.PlatformTransactionManager;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -106,12 +108,14 @@ class ModelFailoverStreamTest {
 
     @BeforeEach
     void setUp() {
+        TenantTransactionTemplate transactions = new TenantTransactionTemplate(
+                org.mockito.Mockito.mock(PlatformTransactionManager.class));
         ChatMessageStore messageStore = new ChatMessageStore(messageMapper, sessionMapper, objectMapper,
-                org.mockito.Mockito.mock(com.wgh.rag.kb.service.AgentMemoryService.class));
+                org.mockito.Mockito.mock(com.wgh.rag.kb.service.AgentMemoryService.class), transactions);
         ChatCostSettler costSettler = new ChatCostSettler(modelRouter, modelPriceService, quotaService,
                 messageMapper, metrics);
         ChatEvaluationService evaluationService = new ChatEvaluationService(llmJudgeService, judgeModelSelector,
-                objectMapper, messageMapper);
+                objectMapper, messageMapper, transactions);
         streamer = new ChatAnswerStreamer(
                 modelCacheManager,
                 org.mockito.Mockito.mock(com.wgh.rag.tool.fallback.ToolInvoker.class),
@@ -120,7 +124,8 @@ class ModelFailoverStreamTest {
                 evaluationService,
                 org.mockito.Mockito.mock(ChatContextBudgetService.class),
                 semanticCacheService,
-                metrics);
+                metrics,
+                transactions);
         session = org.mockito.Mockito.mock(ChatSession.class);
         window = org.mockito.Mockito.mock(ChatWindow.class);
     }

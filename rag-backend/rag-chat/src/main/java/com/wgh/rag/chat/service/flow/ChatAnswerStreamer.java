@@ -10,6 +10,7 @@ import com.wgh.rag.chat.service.prompt.ChatCitationAssembler;
 import com.wgh.rag.chat.service.prompt.ChatContextBudgetService;
 import com.wgh.rag.chat.service.session.ChatMessageStore;
 import com.wgh.rag.common.metrics.RagMetrics;
+import com.wgh.rag.data.tenant.TenantTransactionTemplate;
 import com.wgh.rag.kb.service.SemanticCacheService;
 import com.wgh.rag.llm.entity.LlmModel;
 import com.wgh.rag.llm.failover.FailoverAttempt;
@@ -58,6 +59,8 @@ final class ChatAnswerStreamer {
     private final ChatContextBudgetService contextBudgetService;
     private final SemanticCacheService semanticCacheService;
     private final RagMetrics metrics;
+    /** 终态落库/结算显式租户事务：流式回调线程不继承请求线程的租户上下文与事务。 */
+    private final TenantTransactionTemplate transactions;
 
     /** 按故障转移链路启动第 index 个模型。 */
     void start(ChatTurnContext ctx, int index) {
@@ -265,19 +268,24 @@ final class ChatAnswerStreamer {
                 ));
             }
 
-            com.wgh.rag.chat.entity.ChatMessage saved = messageStore.saveAssistantMessage(
-                    ctx.session, fullAnswer, sourceList, ctx.hitRate, accuracyRate,
-                    retrievalMetrics != null ? retrievalMetrics.mrr() : null,
-                    retrievalMetrics != null ? retrievalMetrics.ndcg() : null);
+            final Double mrr = retrievalMetrics != null ? retrievalMetrics.mrr() : null;
+            final Double ndcg = retrievalMetrics != null ? retrievalMetrics.ndcg() : null;
 
-            costSettler.settle(ctx.window, ctx.userMessage, ctx.retrievedMatches, fullAnswer, saved,
-                    ctx.state.inputTokens(), ctx.state.outputTokens(),
-                    ctx.actualModel.get(), ctx.quotaUsername);
+            com.wgh.rag.chat.entity.ChatMessage saved = transactions.execute(ctx.tenantId, false, () -> {
+                com.wgh.rag.chat.entity.ChatMessage persisted = messageStore.saveAssistantMessage(
+                        ctx.session, fullAnswer, sourceList, ctx.hitRate, accuracyRate,
+                        mrr, ndcg);
 
-            // 语义缓存：写入问答对（缓存命中路径提前 return，不会走到这里）
-            if (Boolean.TRUE.equals(ctx.window.getSemanticCacheEnabled())) {
-                semanticCacheService.save(ctx.window.getId(), ctx.kbIds, ctx.userMessage, fullAnswer);
-            }
+                costSettler.settle(ctx.window, ctx.userMessage, ctx.retrievedMatches, fullAnswer, persisted,
+                        ctx.state.inputTokens(), ctx.state.outputTokens(),
+                        ctx.actualModel.get(), ctx.quotaUsername);
+
+                // 语义缓存：写入问答对（缓存命中路径提前 return，不会走到这里）
+                if (Boolean.TRUE.equals(ctx.window.getSemanticCacheEnabled())) {
+                    semanticCacheService.save(ctx.window.getId(), ctx.kbIds, ctx.userMessage, fullAnswer);
+                }
+                return persisted;
+            });
 
             Map<String, Object> doneData = new HashMap<>();
             doneData.put("fullResponse", fullAnswer);
@@ -287,7 +295,7 @@ final class ChatAnswerStreamer {
 
             if (ctx.evaluationScheme.hasLlmJudge()) {
                 evaluationService.runLlmJudgeAsync(ctx.window, ctx.userMessage, ctx.retrievedMatches,
-                        fullAnswer, ctx.events, saved);
+                        fullAnswer, ctx.events, saved, ctx.tenantId);
             } else {
                 ctx.events.completeQuietly();
             }
@@ -307,12 +315,15 @@ final class ChatAnswerStreamer {
         try {
             log.info("生成已停止：保留 {} 字符，session={}", partial.length(),
                     ctx.session != null ? ctx.session.getId() : null);
-            com.wgh.rag.chat.entity.ChatMessage saved = messageStore.saveAssistantMessage(
-                    ctx.session, partial, List.of(), ctx.hitRate, null, null, null,
-                    ChatConstants.MESSAGE_STATUS_STOPPED);
-            costSettler.settle(ctx.window, ctx.userMessage, ctx.retrievedMatches, partial, saved,
-                    ctx.state.inputTokens(), ctx.state.outputTokens(),
-                    ctx.actualModel.get(), ctx.quotaUsername);
+            transactions.execute(ctx.tenantId, false, () -> {
+                com.wgh.rag.chat.entity.ChatMessage persisted = messageStore.saveAssistantMessage(
+                        ctx.session, partial, List.of(), ctx.hitRate, null, null, null,
+                        ChatConstants.MESSAGE_STATUS_STOPPED);
+                costSettler.settle(ctx.window, ctx.userMessage, ctx.retrievedMatches, partial, persisted,
+                        ctx.state.inputTokens(), ctx.state.outputTokens(),
+                        ctx.actualModel.get(), ctx.quotaUsername);
+                return null;
+            });
             // SSE 连接已断开，不再发送 done / judge 事件
         } finally {
             // 生成终止：本轮不可能再产出，收口
@@ -337,12 +348,15 @@ final class ChatAnswerStreamer {
             return;
         }
         try {
-            com.wgh.rag.chat.entity.ChatMessage saved = messageStore.saveAssistantMessage(
-                    ctx.session, partial, List.of(), ctx.hitRate, null, null, null,
-                    ChatConstants.MESSAGE_STATUS_FAILED);
-            costSettler.settle(ctx.window, ctx.userMessage, ctx.retrievedMatches, partial, saved,
-                    ctx.state.inputTokens(), ctx.state.outputTokens(),
-                    ctx.actualModel.get(), ctx.quotaUsername);
+            transactions.execute(ctx.tenantId, false, () -> {
+                com.wgh.rag.chat.entity.ChatMessage persisted = messageStore.saveAssistantMessage(
+                        ctx.session, partial, List.of(), ctx.hitRate, null, null, null,
+                        ChatConstants.MESSAGE_STATUS_FAILED);
+                costSettler.settle(ctx.window, ctx.userMessage, ctx.retrievedMatches, partial, persisted,
+                        ctx.state.inputTokens(), ctx.state.outputTokens(),
+                        ctx.actualModel.get(), ctx.quotaUsername);
+                return null;
+            });
         } finally {
             // 异常终止：本轮不可能再产出，收口（已产出则结算）
             ctx.completeTurn();

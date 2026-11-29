@@ -11,7 +11,6 @@ import com.wgh.rag.agentmulti.dto.DAGGraph;
 import com.wgh.rag.agentmulti.entity.MultiAgentRun;
 import com.wgh.rag.agentmulti.entity.MultiAgentStep;
 import com.wgh.rag.agentmulti.mapper.MultiAgentRunMapper;
-import com.wgh.rag.agentmulti.mapper.MultiAgentStepMapper;
 import com.wgh.rag.agentmulti.service.AgentStepCheckpointService;
 import com.wgh.rag.agentmulti.service.AgentStepCheckpointService.CheckpointSession;
 import com.wgh.rag.agentmulti.service.MultiAgentService;
@@ -53,7 +52,6 @@ import java.util.*;
 public class MultiAgentRuntime {
 
     private final MultiAgentRunMapper runMapper;
-    private final MultiAgentStepMapper stepMapper;
     private final ObjectMapper objectMapper;
     private final SseEventSender sse;
 
@@ -119,7 +117,7 @@ public class MultiAgentRuntime {
         // 状态置为 RUNNING
         run.setStatus(MultiAgentConstants.STATUS_RUNNING);
         run.setStartTime(run.getStartTime() != null ? run.getStartTime() : LocalDateTime.now());
-        runMapper.updateById(run);
+        multiAgentService.saveRun(run);
 
         // 构建 ctx
         MultiAgentContext ctx = new MultiAgentContext(objectMapper);
@@ -149,7 +147,7 @@ public class MultiAgentRuntime {
             // 兜底：如果 Coordinator 没设置终态；写终态前再确认租约
             lifecycle.throwIfCancelled();
             lifecycle.heartbeat();
-            MultiAgentRun latest = runMapper.selectById(run.getId());
+            MultiAgentRun latest = multiAgentService.getRunById(run.getId());
             if (latest != null && MultiAgentConstants.STATUS_RUNNING.equals(latest.getStatus())) {
                 finishRun(latest, MultiAgentConstants.STATUS_COMPLETED, null);
             }
@@ -161,7 +159,7 @@ public class MultiAgentRuntime {
             throw stop;
         } catch (Exception e) {
             log.error("run {} 执行异常", run.getRunId(), e);
-            MultiAgentRun latest = runMapper.selectById(run.getId());
+            MultiAgentRun latest = multiAgentService.getRunById(run.getId());
             if (latest != null) finishRun(latest, MultiAgentConstants.STATUS_FAILED, e.getMessage());
             sse.send(emitter, MultiAgentEvents.MULTI_AGENT_ERROR,
                     "runId", run.getRunId(), "error", e.getMessage());
@@ -237,7 +235,7 @@ public class MultiAgentRuntime {
                 return runId;
             }
             run.setStatus(MultiAgentConstants.STATUS_RUNNING);
-            runMapper.updateById(run);
+            multiAgentService.saveRun(run);
         }
 
         List<AgentInstance> agents = parseAgents(run.getAgentsJson());
@@ -270,7 +268,7 @@ public class MultiAgentRuntime {
             log.info("run {} 续跑再次进入 HITL 暂停: {}", run.getRunId(), pause.getMessage());
         } catch (Exception e) {
             log.error("run {} 恢复执行异常", run.getRunId(), e);
-            MultiAgentRun latest = runMapper.selectById(run.getId());
+            MultiAgentRun latest = multiAgentService.getRunById(run.getId());
             if (latest != null) finishRun(latest, MultiAgentConstants.STATUS_FAILED, e.getMessage());
             sse.send(emitter, MultiAgentEvents.MULTI_AGENT_ERROR, "runId", runId, "error", e.getMessage());
         }
@@ -289,17 +287,17 @@ public class MultiAgentRuntime {
         if (run == null) return;
         run.setStatus(MultiAgentConstants.STATUS_CANCELLED);
         run.setFinishTime(LocalDateTime.now());
-        runMapper.updateById(run);
+        multiAgentService.saveRun(run);
 
         // 未执行 step 置 SKIPPED
-        List<MultiAgentStep> steps = stepMapper.selectList(
-                new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<MultiAgentStep>()
-                        .eq(MultiAgentStep::getRunId, runId)
-                        .in(MultiAgentStep::getStatus, MultiAgentConstants.STATUS_PENDING,
-                                MultiAgentConstants.STATUS_HITL_PENDING, MultiAgentConstants.STATUS_RUNNING));
+        List<MultiAgentStep> steps = multiAgentService.listSteps(runId).stream()
+                .filter(s -> MultiAgentConstants.STATUS_PENDING.equals(s.getStatus())
+                        || MultiAgentConstants.STATUS_HITL_PENDING.equals(s.getStatus())
+                        || MultiAgentConstants.STATUS_RUNNING.equals(s.getStatus()))
+                .toList();
         for (MultiAgentStep s : steps) {
             s.setStatus(MultiAgentConstants.STATUS_SKIPPED);
-            stepMapper.updateById(s);
+            multiAgentService.updateStep(s);
         }
     }
 

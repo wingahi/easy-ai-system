@@ -52,7 +52,7 @@ class MultiAgentRuntimeTest {
 
     @BeforeEach
     void setUp() {
-        runtime = new MultiAgentRuntime(runMapper, stepMapper, new ObjectMapper(), sse,
+        runtime = new MultiAgentRuntime(runMapper, new ObjectMapper(), sse,
                 multiAgentService, checkpointService, quotaService, chargeTracker,
                 crewCoordinator, graphCoordinator, groupChatCoordinator);
     }

@@ -122,6 +122,7 @@ public class TagService {
     /**
      * 列出知识库已绑定标签
      */
+    @Transactional(readOnly = true)
     public List<Tag> listKbTags(Long kbId) {
         requireKbExists(kbId);
         List<Long> ids = jdbcTemplate.queryForList(
@@ -133,6 +134,7 @@ public class TagService {
     /**
      * 列出文件已绑定标签
      */
+    @Transactional(readOnly = true)
     public List<Tag> listFileTags(Long fileId) {
         requireFileExists(fileId);
         List<Long> ids = jdbcTemplate.queryForList(
@@ -144,6 +146,7 @@ public class TagService {
     /**
      * 按标签 ID 过滤知识库（返回匹配的 kbId 列表，供调用方再分页查询）
      */
+    @Transactional(readOnly = true)
     public List<Long> filterKbIdsByTag(Long tagId) {
         return jdbcTemplate.queryForList(
                 "SELECT DISTINCT kb_id FROM wgh_kb_tag_rel WHERE tag_id = ?", Long.class, tagId);

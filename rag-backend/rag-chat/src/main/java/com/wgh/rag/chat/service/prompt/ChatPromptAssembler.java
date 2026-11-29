@@ -22,8 +22,10 @@ import dev.langchain4j.data.message.TextContent;
 import dev.langchain4j.data.message.UserMessage;
 import dev.langchain4j.data.segment.TextSegment;
 import dev.langchain4j.store.embedding.EmbeddingMatch;
+import com.wgh.rag.data.tenant.TenantTransactionTemplate;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -50,6 +52,17 @@ public class ChatPromptAssembler {
     private final KnowledgeBaseMapper knowledgeBaseMapper;
     private final ObjectMapper objectMapper;
     private final RagMetrics metrics;
+
+    /**
+     * 租户只读事务：聊天链路本身无事务，裸读租户表会被 RLS 过滤成 0 行。
+     * 字段注入避免改变既有构造器签名（单测直接 new 时不注入，退化为直接执行）。
+     */
+    @Autowired(required = false)
+    private TenantTransactionTemplate tenantTransactions;
+
+    private <T> T readInTenant(java.util.function.Supplier<T> action) {
+        return tenantTransactions == null ? action.get() : tenantTransactions.execute(true, action);
+    }
 
     /** 构建系统提示词（防注入 + 窗口自定义设定 + template: 模板解析）。 */
     public String buildSystemPrompt(ChatWindow window, String username) {
@@ -119,11 +132,11 @@ public class ChatPromptAssembler {
 
         messages.add(SystemMessage.from(systemPrompt));
 
-        List<com.wgh.rag.chat.entity.ChatMessage> history = messageMapper.selectList(
+        List<com.wgh.rag.chat.entity.ChatMessage> history = readInTenant(() -> messageMapper.selectList(
                 new LambdaQueryWrapper<com.wgh.rag.chat.entity.ChatMessage>()
                         .eq(com.wgh.rag.chat.entity.ChatMessage::getSessionId, session.getId())
                         .ne(com.wgh.rag.chat.entity.ChatMessage::getRole, "SYSTEM")
-                        .orderByAsc(com.wgh.rag.chat.entity.ChatMessage::getCreateTime));
+                        .orderByAsc(com.wgh.rag.chat.entity.ChatMessage::getCreateTime)));
 
         for (com.wgh.rag.chat.entity.ChatMessage msg : history) {
             if (ChatConstants.ROLE_USER.equals(msg.getRole())) {
@@ -187,7 +200,7 @@ public class ChatPromptAssembler {
         try {
             List<Long> kbIds = ChatWindowSettings.parseKbIds(objectMapper, window.getKnowledgeBaseIds());
             if (kbIds.isEmpty()) return "";
-            return knowledgeBaseMapper.selectBatchIds(kbIds).stream()
+            return readInTenant(() -> knowledgeBaseMapper.selectBatchIds(kbIds)).stream()
                     .map(com.wgh.rag.kb.entity.KnowledgeBase::getName)
                     .filter(Objects::nonNull)
                     .reduce((a, b) -> a + "、" + b)

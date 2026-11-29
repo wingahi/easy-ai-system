@@ -2,8 +2,8 @@ package com.wgh.rag.agentmulti.job;
 
 import com.wgh.rag.agentmulti.constant.MultiAgentConstants;
 import com.wgh.rag.agentmulti.entity.MultiAgentRun;
-import com.wgh.rag.agentmulti.mapper.MultiAgentRunMapper;
 import com.wgh.rag.agentmulti.runtime.MultiAgentRuntime;
+import com.wgh.rag.agentmulti.service.MultiAgentService;
 import com.wgh.rag.execution.job.JobContext;
 import com.wgh.rag.execution.model.ExecutionLane;
 import com.wgh.rag.execution.model.ExecutionSnapshot;
@@ -13,7 +13,6 @@ import com.wgh.rag.execution.run.RunAdapter;
 import com.wgh.rag.execution.run.RunTypes;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.time.ZoneId;
 import java.util.Map;
@@ -26,7 +25,7 @@ import java.util.Optional;
 @RequiredArgsConstructor
 public class MultiAgentRunAdapter implements RunAdapter {
 
-    private final MultiAgentRunMapper runMapper;
+    private final MultiAgentService multiAgentService;
     private final MultiAgentRuntime runtime;
 
     @Override
@@ -35,11 +34,8 @@ public class MultiAgentRunAdapter implements RunAdapter {
     }
 
     @Override
-    @Transactional(readOnly = true)
     public Optional<ExecutionSnapshot> load(String runId) {
-        MultiAgentRun run = runMapper.selectOne(new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<MultiAgentRun>()
-                .eq(MultiAgentRun::getRunId, runId)
-                .last("LIMIT 1"));
+        MultiAgentRun run = multiAgentService.loadRun(runId);
         if (run == null) {
             return Optional.empty();
         }
@@ -92,9 +88,7 @@ public class MultiAgentRunAdapter implements RunAdapter {
         if (runId == null || runId.isBlank()) {
             return null;
         }
-        return runMapper.selectOne(new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<MultiAgentRun>()
-                .eq(MultiAgentRun::getRunId, runId)
-                .last("LIMIT 1"));
+        return multiAgentService.loadRun(runId);
     }
 
     private ExecutionStatus statusOf(String status) {

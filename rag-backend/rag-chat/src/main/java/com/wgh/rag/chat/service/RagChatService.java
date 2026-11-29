@@ -20,6 +20,7 @@ import com.wgh.rag.chat.service.stream.replay.StreamReplayService;
 import com.wgh.rag.common.exception.BusinessException;
 import com.wgh.rag.common.metrics.RagMetrics;
 import com.wgh.rag.common.security.SecurityUtils;
+import com.wgh.rag.common.security.TenantContext;
 import com.wgh.rag.execution.api.InteractiveRunRegistry;
 import com.wgh.rag.execution.event.ExecutionStreamSink;
 import com.wgh.rag.execution.model.ExecutionStatus;
@@ -130,6 +131,8 @@ public class RagChatService {
 
         // 配额限流：发送前检查并计数（超限抛业务异常，请求线程内执行可取到登录用户）
         final String quotaUsername = SecurityUtils.currentUsername();
+        // 本轮租户在请求线程捕获：流式回调可能落在 HttpClient 回调线程（无 TenantContext 传播）
+        final String tenantId = TenantContext.tenantIdOrDefault();
         final QuotaService.QuotaCharge quotaCharge = quotaService.checkAndIncrementChat(quotaUsername, windowId);
 
         // 确保会话存在（会话归属当前登录身份，防止跨用户续聊）
@@ -160,7 +163,7 @@ public class RagChatService {
         final AtomicBoolean outputDelivered = new AtomicBoolean(false);
         final Runnable onOutput = () -> {
             if (outputDelivered.compareAndSet(false, true)) {
-                quotaService.markChargeSettled(quotaCharge);
+                runInTenant(tenantId, () -> quotaService.markChargeSettled(quotaCharge));
                 notifyQuietly(observer::onOutputDelivered, "onOutputDelivered");
             }
         };
@@ -168,7 +171,7 @@ public class RagChatService {
         // 流式/工作流路线由各自终态收尾），避免首包到达前提前判「无产出」退款
         final Runnable onTurnComplete = () -> {
             try {
-                settleBilling(quotaCharge, outputDelivered, observer);
+                runInTenant(tenantId, () -> settleBilling(quotaCharge, outputDelivered, observer));
             } catch (Exception e) {
                 log.error("对话计费收尾异常（等待补偿作业兜底）: chargeId={}",
                         quotaCharge == null ? null : quotaCharge.chargeId(), e);
@@ -196,6 +199,7 @@ public class RagChatService {
                     .userMsg(userMsg)
                     .shareMode(shareMode)
                     .quotaUsername(quotaUsername)
+                    .tenantId(tenantId)
                     .imageUrls(images)
                     .metricCtx(metricCtx)
                     .cancellation(cancellation)
@@ -316,6 +320,20 @@ public class RagChatService {
             log.info("本次对话未下发有效内容，按无产出不计费处理: username={}, chargeId={}, result={}",
                     charge.username(), charge.chargeId(), result);
         }
+    }
+
+    /**
+     * 在指定租户上下文中执行计费写操作。
+     *
+     * <p>产出/收口回调可能由 HttpClient 流式回调线程触发，该线程不继承请求线程的
+     * {@code TenantContext}；不显式补上下文时，扣费流水更新会被 RLS 过滤成 0 行。</p>
+     */
+    private static void runInTenant(String tenantId, Runnable action) {
+        TenantContext.callWith(new TenantContext.Context(tenantId,
+                TenantContext.currentUserId(), TenantContext.currentUsername()), () -> {
+            action.run();
+            return null;
+        });
     }
 
     private static void notifyQuietly(Runnable action, String name) {

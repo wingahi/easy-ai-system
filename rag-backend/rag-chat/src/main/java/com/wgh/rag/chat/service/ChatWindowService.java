@@ -236,6 +236,7 @@ public class ChatWindowService {
      * 根据 shareToken 查找（分享页面用）
      * <p>分享链接按 token 访问，不受 visibility 影响。</p>
      */
+    @Transactional(readOnly = true)
     public ChatWindow getByShareToken(String shareToken) {
         ChatWindow w = windowMapper.selectOne(new LambdaQueryWrapper<ChatWindow>()
                 .eq(ChatWindow::getShareToken, shareToken)

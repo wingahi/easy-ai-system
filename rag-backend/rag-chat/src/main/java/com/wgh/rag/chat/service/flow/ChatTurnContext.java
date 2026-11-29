@@ -39,6 +39,8 @@ public final class ChatTurnContext {
     final com.wgh.rag.chat.entity.ChatMessage userMsg;
     final boolean shareMode;
     final String quotaUsername;
+    /** 本轮对话归属租户：异步回调线程不继承请求线程的 TenantContext，落库/结算需显式使用。 */
+    final String tenantId;
     final List<String> imageUrls;
     final ChatMetricContext metricCtx;
     final ChatStreamCancellation cancellation;
@@ -83,6 +85,7 @@ public final class ChatTurnContext {
         this.userMsg = builder.userMsg;
         this.shareMode = builder.shareMode;
         this.quotaUsername = builder.quotaUsername;
+        this.tenantId = builder.tenantId;
         this.imageUrls = builder.imageUrls == null ? List.of() : builder.imageUrls;
         this.metricCtx = builder.metricCtx;
         this.cancellation = builder.cancellation;
@@ -143,6 +146,7 @@ public final class ChatTurnContext {
         private com.wgh.rag.chat.entity.ChatMessage userMsg;
         private boolean shareMode;
         private String quotaUsername;
+        private String tenantId;
         private List<String> imageUrls = List.of();
         private ChatMetricContext metricCtx;
         private ChatStreamCancellation cancellation;
@@ -181,6 +185,11 @@ public final class ChatTurnContext {
 
         public Builder quotaUsername(String quotaUsername) {
             this.quotaUsername = quotaUsername;
+            return this;
+        }
+
+        public Builder tenantId(String tenantId) {
+            this.tenantId = tenantId;
             return this;
         }
 

@@ -8,6 +8,7 @@ import com.wgh.rag.chat.evaluation.JudgeModelSelector;
 import com.wgh.rag.chat.evaluation.LlmJudgeService;
 import com.wgh.rag.chat.mapper.ChatMessageMapper;
 import com.wgh.rag.chat.service.stream.ChatEventPublisher;
+import com.wgh.rag.data.tenant.TenantTransactionTemplate;
 import com.wgh.rag.llm.entity.LlmModel;
 import dev.langchain4j.data.segment.TextSegment;
 import dev.langchain4j.store.embedding.EmbeddingMatch;
@@ -31,10 +32,13 @@ public class ChatEvaluationService {
     private final JudgeModelSelector judgeModelSelector;
     private final ObjectMapper objectMapper;
     private final ChatMessageMapper messageMapper;
+    /** judge 回调线程不继承请求线程的租户上下文与事务，回填消息需显式租户事务。 */
+    private final TenantTransactionTemplate transactions;
 
     public void runLlmJudgeAsync(ChatWindow window, String query,
                           List<EmbeddingMatch<TextSegment>> retrievedMatches,
-                          String answer, ChatEventPublisher events, ChatMessage assistantMsg) {
+                          String answer, ChatEventPublisher events, ChatMessage assistantMsg,
+                          String tenantId) {
         String context = retrievedMatches.stream()
                 .map(m -> m.embedded() != null ? m.embedded().text() : "")
                 .filter(s -> !s.isBlank())
@@ -78,7 +82,10 @@ public class ChatEvaluationService {
                                 } catch (Exception e) {
                                     log.warn("序列化 judgeDetails 失败", e);
                                 }
-                                messageMapper.updateById(update);
+                                transactions.execute(tenantId, false, () -> {
+                                    messageMapper.updateById(update);
+                                    return null;
+                                });
                             }
                         } else {
                             log.warn("LLM-as-Judge 全部失败，不发送 judge 事件");

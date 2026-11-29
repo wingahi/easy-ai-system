@@ -3,6 +3,9 @@ package com.wgh.rag.workflow.service;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.wgh.rag.common.exception.BusinessException;
 import com.wgh.rag.common.result.ResultCode;
+import com.wgh.rag.common.security.TenantContext;
+import com.wgh.rag.data.tenant.PlatformScanTemplate;
+import com.wgh.rag.data.tenant.TenantTransactionTemplate;
 import com.wgh.rag.execution.api.ExecutionFacade;
 import com.wgh.rag.execution.model.ExecutionHandle;
 import com.wgh.rag.execution.model.ExecutionLane;
@@ -46,6 +49,8 @@ public class WorkflowTriggerService {
     private final WorkflowService workflowService;
     private final ThreadPoolTaskScheduler triggerScheduler;
     private final ObjectProvider<ExecutionFacade> executionFacadeProvider;
+    private final TenantTransactionTemplate transactions;
+    private final PlatformScanTemplate platformScan;
 
     /** triggerId → 已注册的调度任务 */
     private final Map<Long, ScheduledFuture<?>> scheduledTasks = new ConcurrentHashMap<>();
@@ -53,22 +58,31 @@ public class WorkflowTriggerService {
     public WorkflowTriggerService(WorkflowTriggerMapper triggerMapper,
                                   WorkflowService workflowService,
                                   @Qualifier("workflowTriggerScheduler") ThreadPoolTaskScheduler triggerScheduler,
-                                  ObjectProvider<ExecutionFacade> executionFacadeProvider) {
+                                  ObjectProvider<ExecutionFacade> executionFacadeProvider,
+                                  TenantTransactionTemplate transactions,
+                                  PlatformScanTemplate platformScan) {
         this.triggerMapper = triggerMapper;
         this.workflowService = workflowService;
         this.triggerScheduler = triggerScheduler;
         this.executionFacadeProvider = executionFacadeProvider;
+        this.transactions = transactions;
+        this.platformScan = platformScan;
     }
 
-    /** 启动时加载所有启用的 CRON 触发器。 */
+    /** 启动时按租户加载所有启用的 CRON 触发器。 */
     @PostConstruct
     public void init() {
         try {
-            List<WorkflowTrigger> triggers = triggerMapper.selectList(new LambdaQueryWrapper<WorkflowTrigger>()
-                    .eq(WorkflowTrigger::getTriggerType, "CRON")
-                    .eq(WorkflowTrigger::getStatus, 1));
-            triggers.forEach(this::schedule);
-            log.info("工作流定时触发器加载完成，共 {} 个", triggers.size());
+            // 触发器表已开启 RLS，平台线程无租户上下文时直接查询会返回 0 行；按租户逐个加载。
+            platformScan.scan(false, null, tenantId -> {
+                List<WorkflowTrigger> triggers = transactions.execute(tenantId, true,
+                        () -> triggerMapper.selectList(new LambdaQueryWrapper<WorkflowTrigger>()
+                                .eq(WorkflowTrigger::getTriggerType, "CRON")
+                                .eq(WorkflowTrigger::getStatus, 1)));
+                triggers.forEach(t -> schedule(t, tenantId));
+                log.info("租户 {} 工作流定时触发器加载完成，共 {} 个", tenantId, triggers.size());
+                return new PlatformScanTemplate.TenantCounters(triggers.size(), 0);
+            });
         } catch (Exception e) {
             log.error("工作流定时触发器加载失败", e);
         }
@@ -140,16 +154,37 @@ public class WorkflowTriggerService {
 
     // ==================== 触发 ====================
 
-    /** Webhook 触发（公网入口，凭 token 调用）。 */
+    /** Webhook 触发（公网入口，凭 token 调用；触发记录按 token 所属租户解析）。 */
     public WorkflowRun fireWebhook(String token, String inputOverride) {
-        WorkflowTrigger t = triggerMapper.selectOne(new LambdaQueryWrapper<WorkflowTrigger>()
-                .eq(WorkflowTrigger::getWebhookToken, token)
-                .eq(WorkflowTrigger::getTriggerType, "WEBHOOK"));
-        if (t == null) throw new BusinessException(ResultCode.RESOURCE_NOT_FOUND, "Webhook 不存在");
-        if (t.getStatus() == null || t.getStatus() != 1) {
+        TenantTrigger tt = findWebhookTrigger(token);
+        if (tt == null) throw new BusinessException(ResultCode.RESOURCE_NOT_FOUND, "Webhook 不存在");
+        if (tt.trigger().getStatus() == null || tt.trigger().getStatus() != 1) {
             throw new BusinessException("触发器已停用");
         }
-        return fire(t, inputOverride);
+        return runInTenant(tt.tenantId(), () -> fire(tt.trigger(), inputOverride));
+    }
+
+    /**
+     * 按 token 跨租户定位 Webhook 触发器：webhook_trigger 已开启 RLS，必须在每个租户的短事务内查询。
+     * 命中后立即停止扫描。
+     */
+    private TenantTrigger findWebhookTrigger(String token) {
+        if (token == null || token.isBlank()) {
+            return null;
+        }
+        java.util.concurrent.atomic.AtomicReference<TenantTrigger> found = new java.util.concurrent.atomic.AtomicReference<>();
+        platformScan.scan(false, () -> found.get() != null, tenantId -> {
+            WorkflowTrigger t = transactions.execute(tenantId, true,
+                    () -> triggerMapper.selectOne(new LambdaQueryWrapper<WorkflowTrigger>()
+                            .eq(WorkflowTrigger::getWebhookToken, token)
+                            .eq(WorkflowTrigger::getTriggerType, "WEBHOOK")
+                            .last("LIMIT 1")));
+            if (t != null) {
+                found.set(new TenantTrigger(tenantId, t));
+            }
+            return new PlatformScanTemplate.TenantCounters(1, 0);
+        });
+        return found.get();
     }
 
     /** 执行触发：静默运行工作流并更新触发统计。 */
@@ -160,7 +195,10 @@ public class WorkflowTriggerService {
 
         t.setLastFireTime(LocalDateTime.now());
         t.setFireCount(t.getFireCount() == null ? 1 : t.getFireCount() + 1);
-        triggerMapper.updateById(t);
+        transactions.execute(false, () -> {
+            triggerMapper.updateById(t);
+            return null;
+        });
         log.info("工作流触发成功 triggerId={} type={} runId={}", t.getId(), t.getTriggerType(), run.getId());
         return run;
     }
@@ -169,17 +207,23 @@ public class WorkflowTriggerService {
 
     /** 注册/刷新 CRON 调度（非 CRON 或停用则仅取消旧任务）。 */
     private void schedule(WorkflowTrigger t) {
+        schedule(t, TenantContext.tenantIdOrDefault());
+    }
+
+    private void schedule(WorkflowTrigger t, String tenantId) {
         cancelSchedule(t.getId());
         if (!"CRON".equals(t.getTriggerType()) || t.getStatus() == null || t.getStatus() != 1) {
             return;
         }
         try {
+            // 调度线程没有请求上下文，触发时显式恢复触发器所属租户，保证 RLS 读写可用。
             ScheduledFuture<?> future = triggerScheduler.schedule(
-                    () -> fireSafely(t.getId()), new CronTrigger(t.getCronExpression()));
+                    () -> runInTenant(tenantId, () -> fireSafely(t.getId())),
+                    new CronTrigger(t.getCronExpression()));
             if (future != null) {
                 scheduledTasks.put(t.getId(), future);
             }
-            log.info("注册定时触发器 triggerId={} cron={}", t.getId(), t.getCronExpression());
+            log.info("注册定时触发器 tenantId={} triggerId={} cron={}", tenantId, t.getId(), t.getCronExpression());
         } catch (Exception e) {
             log.error("注册定时触发器失败 triggerId={}", t.getId(), e);
         }
@@ -195,7 +239,8 @@ public class WorkflowTriggerService {
     /** 定时任务入口：重新读取最新状态，避免使用过期快照。 */
     private void fireSafely(Long triggerId) {
         try {
-            WorkflowTrigger t = triggerMapper.selectById(triggerId);
+            // 触发器表受 RLS 保护，读取也必须走租户事务。
+            WorkflowTrigger t = transactions.execute(true, () -> triggerMapper.selectById(triggerId));
             if (t == null || t.getStatus() == null || t.getStatus() != 1) {
                 return;
             }
@@ -225,14 +270,34 @@ public class WorkflowTriggerService {
         payload.put(WorkflowRunJobHandler.PAYLOAD_INPUT, input);
         payload.put(WorkflowRunJobHandler.PAYLOAD_TRIGGER_ID, String.valueOf(t.getId()));
         ExecutionRequest request = ExecutionRequest.builder(WorkflowRunJobHandler.JOB_TYPE, ExecutionLane.BACKGROUND)
+                .tenant(TenantContext.tenantIdOrDefault())
                 .bizKey(bizKey)
                 .payload(payload)
                 .build();
         ExecutionHandle handle = facade.submit(request);
         t.setLastFireTime(LocalDateTime.now());
         t.setFireCount(t.getFireCount() == null ? 1 : t.getFireCount() + 1);
-        triggerMapper.updateById(t);
+        transactions.execute(false, () -> {
+            triggerMapper.updateById(t);
+            return null;
+        });
         log.info("工作流定时触发已提交后台作业 triggerId={} executionId={}", t.getId(), handle.executionId());
+    }
+
+    /** 在指定租户上下文中执行（调度线程/公网入口没有请求上下文）。 */
+    private <T> T runInTenant(String tenantId, java.util.function.Supplier<T> action) {
+        TenantContext.Context ctx = new TenantContext.Context(tenantId, null, null);
+        return TenantContext.callWith(ctx, action);
+    }
+
+    private void runInTenant(String tenantId, Runnable action) {
+        runInTenant(tenantId, () -> {
+            action.run();
+            return null;
+        });
+    }
+
+    private record TenantTrigger(String tenantId, WorkflowTrigger trigger) {
     }
 
     /** 类型规范化与字段校验。 */

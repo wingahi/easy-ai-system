@@ -5,6 +5,8 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.wgh.rag.common.log.MdcContext;
 import com.wgh.rag.common.metrics.RagMetrics;
+import com.wgh.rag.common.security.AuthContextPropagation;
+import com.wgh.rag.data.tenant.TenantTransactionTemplate;
 import com.wgh.rag.execution.error.ExecutionCancelledException;
 import com.wgh.rag.execution.error.LeaseLostException;
 import com.wgh.rag.execution.run.RunLifecycle;
@@ -266,7 +268,7 @@ public class WorkflowEngine {
                 nr.setIteration(iteration);
                 nr.setInputJson(toJson(Map.of("prompt", prompt)));
                 nr.setStartTime(LocalDateTime.now());
-                nodeRunMapper.insert(nr);
+                writeTx(() -> nodeRunMapper.insert(nr));
 
                 ctx.setPendingNodeIds(allTargets(outEdges.get(nodeId)));
                 DebugStepResult.Step step = newStep(node, WorkflowConstants.STATUS_HITL_PENDING, iteration, 0L);
@@ -290,7 +292,7 @@ public class WorkflowEngine {
                 nr.setEndTime(LocalDateTime.now());
                 nr.setDurationMs(duration);
                 nr.setErrorMessage(e.getMessage());
-                nodeRunMapper.updateById(nr);
+                writeTx(() -> nodeRunMapper.updateById(nr));
 
                 DebugStepResult.Step step = newStep(node, WorkflowConstants.STATUS_FAILED, iteration, duration);
                 step.setInput(inputSnapshot);
@@ -327,7 +329,7 @@ public class WorkflowEngine {
             nr.setOutputJson(serializeNodeOutput(result.getOutput()));
             nr.setEndTime(LocalDateTime.now());
             nr.setDurationMs(duration);
-            nodeRunMapper.updateById(nr);
+            writeTx(() -> nodeRunMapper.updateById(nr));
 
             DebugStepResult.Step step = newStep(node, WorkflowConstants.STATUS_SUCCESS, iteration, duration);
             step.setInput(inputSnapshot);
@@ -385,7 +387,7 @@ public class WorkflowEngine {
             run.setFinishTime(null);
         }
         run.setDurationMs(elapsed(run));
-        runMapper.updateById(run);
+        writeTx(() -> runMapper.updateById(run));
 
         DebugStepResult result = new DebugStepResult();
         result.setRunId(run.getId());
@@ -491,7 +493,7 @@ public class WorkflowEngine {
         subRun.setExecutedNodes(0);
         subRun.setTotalNodes(graph.getNodes().size());
         subRun.setStartTime(LocalDateTime.now());
-        runMapper.insert(subRun);
+        writeTx(() -> runMapper.insert(subRun));
 
         RunContext ctx = new RunContext();
         ctx.getVars().put("input", input == null ? "" : input);
@@ -604,9 +606,10 @@ public class WorkflowEngine {
 
                         // worker 执行节点
                         final String dispatchNodeId = nodeId;
-                        executor.submit(MdcContext.wrap(() -> executeOneNode(run, graph, nodeMap, outEdges, dispatchNodeId,
-                                ctx, sink, pendingIn, frontier, submitted, guard, executed,
-                                latch, nestingDepth, validation, lifecycle, fatal, pauseSignal)));
+                        executor.submit(AuthContextPropagation.wrap(MdcContext.wrap(
+                                () -> executeOneNode(run, graph, nodeMap, outEdges, dispatchNodeId,
+                                        ctx, sink, pendingIn, frontier, submitted, guard, executed,
+                                        latch, nestingDepth, validation, lifecycle, fatal, pauseSignal))));
                     }
                 } catch (Throwable t) {
                     log.error("工作流调度线程异常", t);
@@ -644,7 +647,7 @@ public class WorkflowEngine {
             lifecycle.throwIfCancelled();
             lifecycle.heartbeat();
             // 周期检查取消状态
-            WorkflowRun latest = runMapper.selectById(run.getId());
+            WorkflowRun latest = readTx(() -> runMapper.selectById(run.getId()));
             if (latest == null || WorkflowConstants.STATUS_CANCELLED.equals(latest.getStatus())) {
                 sink.accept(WorkflowEvents.WORKFLOW_CANCELLED, Map.of("runId", run.getId()));
                 return;
@@ -714,7 +717,7 @@ public class WorkflowEngine {
                 nr.setEndTime(LocalDateTime.now());
                 nr.setDurationMs(duration);
                 nr.setErrorMessage(e.getMessage());
-                nodeRunMapper.updateById(nr);
+                writeTx(() -> nodeRunMapper.updateById(nr));
 
                 Map<String, Object> errPayload = new LinkedHashMap<>();
                 errPayload.put("runId", run.getId());
@@ -756,7 +759,7 @@ public class WorkflowEngine {
             nr.setOutputJson(serializeNodeOutput(result.getOutput()));
             nr.setEndTime(LocalDateTime.now());
             nr.setDurationMs(duration);
-            nodeRunMapper.updateById(nr);
+            writeTx(() -> nodeRunMapper.updateById(nr));
             executed.incrementAndGet();
             run.setExecutedNodes(executed.get());
 
@@ -871,7 +874,7 @@ public class WorkflowEngine {
         nr.setIteration(ctx.getCurrentLoopIteration());
         nr.setInputJson(toJson(Map.of("prompt", prompt)));
         nr.setStartTime(LocalDateTime.now());
-        nodeRunMapper.insert(nr);
+        writeTx(() -> nodeRunMapper.insert(nr));
 
         ctx.setPendingNodeIds(allTargets(edges));
         persistContext(run, ctx, WorkflowConstants.STATUS_PAUSED);
@@ -909,7 +912,7 @@ public class WorkflowEngine {
         nr.setIteration(iteration);
         nr.setInputJson(toJson(inputSnapshot));
         nr.setStartTime(LocalDateTime.now());
-        nodeRunMapper.insert(nr);
+        writeTx(() -> nodeRunMapper.insert(nr));
         return nr;
     }
 
@@ -929,7 +932,7 @@ public class WorkflowEngine {
         nr.setStartTime(LocalDateTime.now().minusNanos(Math.max(duration, 0) * 1_000_000));
         nr.setEndTime(LocalDateTime.now());
         nr.setDurationMs(duration);
-        nodeRunMapper.insert(nr);
+        writeTx(() -> nodeRunMapper.insert(nr));
     }
 
     /** 快照当前调度游标，供实例中断后从最后一个完成节点继续。 */
@@ -946,7 +949,7 @@ public class WorkflowEngine {
         run.setContextJson(serializeContext(ctx));
         run.setStatus(status);
         run.setUpdateTime(LocalDateTime.now());
-        runMapper.updateById(run);
+        writeTx(() -> runMapper.updateById(run));
     }
 
     // ==================== 节点输出 / 上下文落库上限 ====================
@@ -1127,13 +1130,29 @@ public class WorkflowEngine {
         run.setExecutedNodes(executed);
         run.setFinishTime(LocalDateTime.now());
         run.setDurationMs(elapsed(run));
-        runMapper.updateById(run);
+        writeTx(() -> runMapper.updateById(run));
         metrics.recordWorkflowRun(status);
     }
 
     private long elapsed(WorkflowRun run) {
         if (run.getStartTime() == null) return 0L;
         return java.time.Duration.between(run.getStartTime(), LocalDateTime.now()).toMillis();
+    }
+
+    /**
+     * 节点执行线程上的裸 mapper 读取：短租户事务内完成（RLS 依赖事务级 {@code app.tenant_id}）。
+     * 只包读取本身，节点内的 LLM 长调用仍在事务外。
+     */
+    private <T> T readTx(java.util.function.Supplier<T> action) {
+        return new TenantTransactionTemplate(transactionManager).execute(true, action);
+    }
+
+    /** 节点执行线程上的裸 mapper 写入：独立短事务提交。 */
+    private void writeTx(Runnable action) {
+        new TenantTransactionTemplate(transactionManager).execute(false, () -> {
+            action.run();
+            return null;
+        });
     }
 
     private Map<String, Object> event(WorkflowRun run, GraphNode node,

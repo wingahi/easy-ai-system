@@ -3,6 +3,7 @@ package com.wgh.rag.kb.service;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.wgh.rag.common.metrics.RagMetrics;
 import com.wgh.rag.config.property.RagProperties;
+import com.wgh.rag.data.tenant.PlatformScanTemplate;
 import com.wgh.rag.kb.entity.AgentMemory;
 import com.wgh.rag.kb.mapper.AgentMemoryMapper;
 import com.wgh.rag.kb.port.VectorStorePort;
@@ -51,6 +52,7 @@ public class AgentMemoryCleaner {
     private final VectorStorePort vectorStoreService;
     private final RagProperties ragProperties;
     private final PlatformTransactionManager transactionManager;
+    private final PlatformScanTemplate platformScan;
 
     @Autowired(required = false)
     private RagMetrics metrics;
@@ -237,7 +239,12 @@ public class AgentMemoryCleaner {
 
     private void cleanupQuietly() {
         try {
-            cleanupExpired();
+            // 记忆表已开启 RLS：本地定时回退也必须在平台扫描的租户上下文中逐个租户清理，
+            // 否则无租户线程上的查询恒为 0 行、清理静默失效。
+            platformScan.scan(false, null, tenantId -> {
+                int deleted = cleanupExpired();
+                return new PlatformScanTemplate.TenantCounters(deleted, 0);
+            });
         } catch (Exception e) {
             log.warn("长期记忆清理任务异常: {}", e.getMessage());
         }

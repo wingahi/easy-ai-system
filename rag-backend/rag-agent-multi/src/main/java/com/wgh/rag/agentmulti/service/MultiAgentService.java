@@ -39,6 +39,7 @@ public class MultiAgentService {
      * 规则：crewId 模板补齐（crewConfigJson 为空回退 graphJson，executionMode 模板优先）；
      * 显式 agentsJson/crewConfigJson 覆盖模板；DB NOT NULL 字段兜底默认值。
      */
+    @Transactional
     public MultiAgentRun createRun(RunCreateRequest req) {
         MultiAgentRun run = new MultiAgentRun();
         run.setRunId(req.getRunId());
@@ -79,6 +80,7 @@ public class MultiAgentService {
 
     // ==================== Run 持久化 ====================
 
+    @Transactional
     public void saveRun(MultiAgentRun run) {
         runMapper.updateById(run);
     }
@@ -96,6 +98,7 @@ public class MultiAgentService {
         return runMapper.selectById(id);
     }
 
+    @Transactional
     public void finishRun(MultiAgentRun run, String status, String error) {
         run.setStatus(status);
         run.setErrorMessage(error);
@@ -108,10 +111,12 @@ public class MultiAgentService {
 
     // ==================== Step 持久化 ====================
 
+    @Transactional
     public void insertStep(MultiAgentStep step) {
         stepMapper.insert(step);
     }
 
+    @Transactional
     public void updateStep(MultiAgentStep step) {
         stepMapper.updateById(step);
     }

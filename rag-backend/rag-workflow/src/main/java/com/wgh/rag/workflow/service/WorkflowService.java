@@ -52,6 +52,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
@@ -183,11 +184,13 @@ public class WorkflowService {
         return existing;
     }
 
+    @Transactional(readOnly = true)
     public List<String> validateGraph(Long id) {
         return validateGraph(id, null);
     }
 
     /** 校验工作流图：graphJson 非空时校验前端草稿（不落库），为空时校验已保存定义。 */
+    @Transactional(readOnly = true)
     public List<String> validateGraph(Long id, String graphJson) {
         Workflow wf = getById(id);
         WorkflowGraph graph = parseGraph(graphJson == null || graphJson.isBlank() ? wf.getGraphJson() : graphJson);
@@ -258,6 +261,7 @@ public class WorkflowService {
     }
 
     /** 根据分享令牌查找可用工作流（分享运行页用）：需开启分享且工作流处于启用状态。 */
+    @Transactional(readOnly = true)
     public Workflow getByShareToken(String shareToken) {
         Workflow wf = workflowMapper.selectOne(new LambdaQueryWrapper<Workflow>()
                 .eq(Workflow::getShareToken, shareToken)
@@ -268,6 +272,7 @@ public class WorkflowService {
     }
 
     /** 校验运行记录属于指定工作流（分享接口的越权防护，不暴露他人运行）。 */
+    @Transactional(readOnly = true)
     public void assertRunOfWorkflow(Long workflowId, Long runId) {
         WorkflowRun run = runMapper.selectById(runId);
         if (run == null || !workflowId.equals(run.getWorkflowId())) {
@@ -302,6 +307,7 @@ public class WorkflowService {
     }
 
     /** 版本列表（按版本号倒序） */
+    @Transactional(readOnly = true)
     public List<WorkflowVersion> listVersions(Long workflowId) {
         getById(workflowId);
         return versionMapper.selectList(new LambdaQueryWrapper<WorkflowVersion>()
@@ -310,6 +316,7 @@ public class WorkflowService {
     }
 
     /** 单个版本详情 */
+    @Transactional(readOnly = true)
     public WorkflowVersion getVersion(Long workflowId, Integer version) {
         WorkflowVersion v = versionMapper.selectOne(new LambdaQueryWrapper<WorkflowVersion>()
                 .eq(WorkflowVersion::getWorkflowId, workflowId)
@@ -347,12 +354,12 @@ public class WorkflowService {
      * safeMode=true 时工具节点拒绝有写操作副作用的 HTTP / MCP 调用（分享运行页使用）。
      */
     public SseEmitter run(Long workflowId, String input, boolean safeMode) {
-        Workflow wf = getById(workflowId);
+        Workflow wf = readTx(() -> getById(workflowId));
         WorkflowGraph graph = parseGraph(wf.getGraphJson());
         GraphValidator.GraphValidationResult vr = graphValidator.validate(graph);
         assertValid(vr);
 
-        WorkflowRun run = createRun(wf, graph, input, null);
+        WorkflowRun run = writeTx(() -> createRun(wf, graph, input, null));
 
         SseEmitter emitter = createEmitter(run.getId());
         BiConsumer<String, Map<String, Object>> sink = sinkFor(run.getId());
@@ -408,11 +415,11 @@ public class WorkflowService {
     }
 
     private ChatRunPlan prepareChatRun(Long workflowId, String input, Long sessionId) {
-        Workflow wf = getById(workflowId);
+        Workflow wf = readTx(() -> getById(workflowId));
         WorkflowGraph graph = parseGraph(wf.getGraphJson());
         GraphValidator.GraphValidationResult vr = graphValidator.validate(graph);
         assertValid(vr);
-        WorkflowRun run = createRun(wf, graph, input, sessionId);
+        WorkflowRun run = writeTx(() -> createRun(wf, graph, input, sessionId));
         return new ChatRunPlan(wf, graph, vr, run, input);
     }
 
@@ -492,7 +499,7 @@ public class WorkflowService {
     }
 
     private HeadlessRun prepareHeadlessRun(Long workflowId, String input) {
-        Workflow wf = getById(workflowId);
+        Workflow wf = readTx(() -> getById(workflowId));
         if (wf.getStatus() != null && wf.getStatus() == 0) {
             throw new BusinessException("工作流已停用，无法运行");
         }
@@ -509,7 +516,7 @@ public class WorkflowService {
         run.setExecutedNodes(0);
         run.setTotalNodes(graph.getNodes().size());
         run.setStartTime(LocalDateTime.now());
-        runMapper.insert(run);
+        writeTx(() -> runMapper.insert(run));
         return new HeadlessRun(run, graph, input == null ? "" : input, vr);
     }
 
@@ -800,6 +807,16 @@ public class WorkflowService {
         return template;
     }
 
+    /** 只读短事务（租户感知：事务开始时下发 app.tenant_id），避免裸 mapper 在 RLS 下返回 0 行。 */
+    private <T> T readTx(Supplier<T> action) {
+        return readOnlyTx().execute(status -> action.get());
+    }
+
+    /** 写短事务（租户感知）；仅包裹单次 DB 操作，不覆盖 LLM / 工具等长调用。 */
+    private <T> T writeTx(Supplier<T> action) {
+        return new TransactionTemplate(transactionManager).execute(status -> action.get());
+    }
+
     // ==================== 单步调试 ====================
 
     /**
@@ -813,7 +830,7 @@ public class WorkflowService {
             throw new BusinessException(ResultCode.OPERATION_NOT_ALLOWED,
                     "单步调试未启用（配置项 wgh.workflow.debug.enabled=false）");
         }
-        Workflow wf = getVisible(workflowId);
+        Workflow wf = readTx(() -> getVisible(workflowId));
         DataScopeGuard.assertWritable(wf.getCreateBy(), wf.getVisibility(), "工作流");
 
         WorkflowGraph graph = parseGraph(wf.getGraphJson());
@@ -833,13 +850,13 @@ public class WorkflowService {
             run.setExecutedNodes(0);
             run.setTotalNodes(graph.getNodes().size());
             run.setStartTime(LocalDateTime.now());
-            runMapper.insert(run);
+            writeTx(() -> runMapper.insert(run));
 
             ctx = new RunContext();
             ctx.getVars().put("input", input == null ? "" : input);
             ctx.getVars().put("lastOutput", "");
         } else {
-            run = getRun(runId);
+            run = readTx(() -> getRun(runId));
             if (!workflowId.equals(run.getWorkflowId())) {
                 throw new BusinessException(ResultCode.RESOURCE_NOT_FOUND, "调试运行记录不属于该工作流");
             }
@@ -883,6 +900,7 @@ public class WorkflowService {
 
     // ==================== 查询 ====================
 
+    @Transactional(readOnly = true)
     public WorkflowRun getRun(Long runId) {
         WorkflowRun run = runMapper.selectById(runId);
         if (run == null) throw new BusinessException("运行记录不存在");
@@ -890,6 +908,7 @@ public class WorkflowService {
     }
 
     /** 按聊天会话查询最近一次工作流运行状态（页面刷新恢复用），无记录返回 null。 */
+    @Transactional(readOnly = true)
     public Map<String, Object> getRunStateBySession(Long sessionId) {
         if (sessionId == null) return null;
         WorkflowRun run = runMapper.selectOne(new LambdaQueryWrapper<WorkflowRun>()
@@ -900,6 +919,7 @@ public class WorkflowService {
         return getRunState(run.getId());
     }
 
+    @Transactional(readOnly = true)
     public Map<String, Object> getRunState(Long runId) {
         WorkflowRun run = runMapper.selectById(runId);
         if (run == null) throw new BusinessException("运行记录不存在");
@@ -924,6 +944,7 @@ public class WorkflowService {
         return state;
     }
 
+    @Transactional(readOnly = true)
     public PageResult<WorkflowRun> pageRuns(Long workflowId, Long page, Long size) {
         Page<WorkflowRun> result = runMapper.selectPage(Page.of(page, size),
                 new LambdaQueryWrapper<WorkflowRun>()
@@ -932,6 +953,7 @@ public class WorkflowService {
         return new PageResult<>(result.getTotal(), result.getCurrent(), result.getSize(), result.getRecords());
     }
 
+    @Transactional(readOnly = true)
     public List<Map<String, Object>> listNodeRuns(Long runId) {
         return nodeRunMapper.selectList(new LambdaQueryWrapper<WorkflowNodeRun>()
                         .eq(WorkflowNodeRun::getRunId, runId)
@@ -1002,14 +1024,17 @@ public class WorkflowService {
     }
 
     private void markRunFailed(Long runId, String error) {
-        WorkflowRun run = runMapper.selectById(runId);
-        if (run == null) return;
-        run.setStatus(WorkflowConstants.STATUS_FAILED);
-        run.setErrorMessage(error);
-        run.setFinishTime(LocalDateTime.now());
-        run.setDurationMs(run.getStartTime() == null ? 0L
-                : java.time.Duration.between(run.getStartTime(), LocalDateTime.now()).toMillis());
-        runMapper.updateById(run);
+        writeTx(() -> {
+            WorkflowRun run = runMapper.selectById(runId);
+            if (run == null) return null;
+            run.setStatus(WorkflowConstants.STATUS_FAILED);
+            run.setErrorMessage(error);
+            run.setFinishTime(LocalDateTime.now());
+            run.setDurationMs(run.getStartTime() == null ? 0L
+                    : java.time.Duration.between(run.getStartTime(), LocalDateTime.now()).toMillis());
+            runMapper.updateById(run);
+            return null;
+        });
     }
 
     private void assertValid(WorkflowGraph graph) {

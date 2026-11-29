@@ -6,6 +6,7 @@ import com.wgh.rag.chat.entity.ChatMessage;
 import com.wgh.rag.chat.entity.ChatSession;
 import com.wgh.rag.chat.mapper.ChatMessageMapper;
 import com.wgh.rag.chat.mapper.ChatSessionMapper;
+import com.wgh.rag.data.tenant.TenantTransactionTemplate;
 import com.wgh.rag.kb.service.AgentMemoryService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -28,6 +29,8 @@ public class ChatMessageStore {
     private final ChatSessionMapper sessionMapper;
     private final ObjectMapper objectMapper;
     private final AgentMemoryService agentMemoryService;
+    /** 消息落库显式租户事务：异步生成线程可能没有事务，裸 SQL 在 RLS 下会被拒绝。 */
+    private final TenantTransactionTemplate transactions;
 
     /** 保存用户消息（多模态图片序列化进 attachments）。 */
     public ChatMessage saveUserMessage(Long sessionId, String content, List<String> images) {
@@ -44,7 +47,10 @@ public class ChatMessageStore {
                 log.warn("序列化图片附件失败", e);
             }
         }
-        messageMapper.insert(msg);
+        transactions.execute(false, () -> {
+            messageMapper.insert(msg);
+            return null;
+        });
         return msg;
     }
 
@@ -59,21 +65,28 @@ public class ChatMessageStore {
                                             String status) {
         ChatMessage msg = new ChatMessage();
         try {
-            msg.setSessionId(session.getId());
-            msg.setRole(ChatConstants.ROLE_ASSISTANT);
-            msg.setContent(content);
-            msg.setMessageType(ChatConstants.MESSAGE_TYPE_TEXT);
-            msg.setHitRate(hitRate);
-            msg.setAccuracyRate(accuracyRate);
-            msg.setMrr(mrr);
-            msg.setNdcg(ndcg);
-            msg.setStatus(status);
-            if (sources != null && !sources.isEmpty()) {
-                msg.setSources(objectMapper.writeValueAsString(sources));
-            }
-            messageMapper.insert(msg);
-            rememberSession(session.getId(), content);
-            incrementMessageCount(session);
+            transactions.execute(false, () -> {
+                msg.setSessionId(session.getId());
+                msg.setRole(ChatConstants.ROLE_ASSISTANT);
+                msg.setContent(content);
+                msg.setMessageType(ChatConstants.MESSAGE_TYPE_TEXT);
+                msg.setHitRate(hitRate);
+                msg.setAccuracyRate(accuracyRate);
+                msg.setMrr(mrr);
+                msg.setNdcg(ndcg);
+                msg.setStatus(status);
+                if (sources != null && !sources.isEmpty()) {
+                    try {
+                        msg.setSources(objectMapper.writeValueAsString(sources));
+                    } catch (Exception e) {
+                        log.warn("序列化引用来源失败", e);
+                    }
+                }
+                messageMapper.insert(msg);
+                rememberSession(session.getId(), content);
+                incrementMessageCount(session);
+                return null;
+            });
         } catch (Exception e) {
             log.error("保存assistant消息失败", e);
         }
@@ -84,12 +97,15 @@ public class ChatMessageStore {
     public ChatMessage saveWorkflowMessage(ChatSession session, String content) {
         ChatMessage msg = new ChatMessage();
         try {
-            msg.setSessionId(session.getId());
-            msg.setRole(ChatConstants.ROLE_ASSISTANT);
-            msg.setContent(content);
-            msg.setMessageType(ChatConstants.MESSAGE_TYPE_TEXT);
-            messageMapper.insert(msg);
-            incrementMessageCount(session);
+            transactions.execute(false, () -> {
+                msg.setSessionId(session.getId());
+                msg.setRole(ChatConstants.ROLE_ASSISTANT);
+                msg.setContent(content);
+                msg.setMessageType(ChatConstants.MESSAGE_TYPE_TEXT);
+                messageMapper.insert(msg);
+                incrementMessageCount(session);
+                return null;
+            });
         } catch (Exception e) {
             log.error("保存工作流 assistant 消息失败: session={}", session.getId(), e);
         }
@@ -99,16 +115,23 @@ public class ChatMessageStore {
     /** HITL 确认恢复执行后的最终答复补写（REST 通道没有 SSE，需要主动落库）。 */
     public void appendAssistantMessage(Long sessionId, String content) {
         if (sessionId == null || content == null || content.isBlank()) return;
-        ChatSession session = sessionMapper.selectById(sessionId);
-        if (session == null) return;
-        saveAssistantMessage(session, content, List.of(), null, null, null, null);
+        transactions.execute(false, () -> {
+            ChatSession session = sessionMapper.selectById(sessionId);
+            if (session != null) {
+                saveAssistantMessage(session, content, List.of(), null, null, null, null);
+            }
+            return null;
+        });
     }
 
     /** 回填用户消息上的检索指标（coverageRate / hitRate）。 */
     public void updateRetrievalMetrics(ChatMessage userMsg, Double coverageRate, Double hitRate) {
         userMsg.setCoverageRate(coverageRate);
         userMsg.setHitRate(hitRate);
-        messageMapper.updateById(userMsg);
+        transactions.execute(false, () -> {
+            messageMapper.updateById(userMsg);
+            return null;
+        });
     }
 
     private void incrementMessageCount(ChatSession session) {

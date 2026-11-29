@@ -121,7 +121,9 @@ class WorkflowEngineTest {
                         org.mockito.Mockito.mock(com.wgh.rag.common.metrics.RagMetrics.class)),
                 new RetrievalNodeExecutor(variableResolver, ragRetrieveService),
                 new ToolNodeExecutor(variableResolver, toolNodeInvoker),
-                new WorkflowNodeExecutor(variableResolver, workflowMapper, objectMapper, engineProvider),
+                new WorkflowNodeExecutor(variableResolver, workflowMapper, objectMapper, engineProvider,
+                        new com.wgh.rag.data.tenant.TenantTransactionTemplate(
+                                org.mockito.Mockito.mock(org.springframework.transaction.PlatformTransactionManager.class))),
                 new ConditionNodeExecutor(variableResolver, conditionEvaluator),
                 new LoopNodeExecutor(),
                 new VariableNodeExecutor(variableResolver),

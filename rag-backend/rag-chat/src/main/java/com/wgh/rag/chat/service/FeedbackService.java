@@ -26,6 +26,7 @@ public class FeedbackService {
     /**
      * 提交反馈：feedback 取值 1（赞）/ -1（踩）/ 0（取消）；仅 ASSISTANT 消息可反馈
      */
+    @Transactional
     public void submitFeedback(Long messageId, Integer feedback, String comment) {
         if (messageId == null) {
             throw new BusinessException("消息 ID 不能为空");

@@ -21,6 +21,7 @@ import com.wgh.rag.common.security.LoginUser;
 import com.wgh.rag.common.security.RequiresPermission;
 import com.wgh.rag.common.security.SecurityUtils;
 import com.wgh.rag.common.security.TenantContext;
+import com.wgh.rag.data.tenant.TenantTransactionTemplate;
 import com.wgh.rag.execution.api.ExecutionFacade;
 import com.wgh.rag.execution.model.ExecutionHandle;
 import com.wgh.rag.execution.model.ExecutionLane;
@@ -29,6 +30,7 @@ import com.wgh.rag.log.annotation.Audit;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
@@ -56,6 +58,17 @@ public class AgentController {
     private final ChatWindowService chatWindowService;
     private final ModelRouter modelRouter;
     private final ObjectProvider<ExecutionFacade> executionFacadeProvider;
+
+    /**
+     * 租户只读事务：管理动作接口本身无事务，裸读 plan/step 会被 RLS 过滤成 0 行；
+     * 只包读取，不包 orchestrator 的长调用。
+     */
+    @Autowired(required = false)
+    private TenantTransactionTemplate tenantTransactions;
+
+    private <T> T readInTenant(java.util.function.Supplier<T> action) {
+        return tenantTransactions == null ? action.get() : tenantTransactions.execute(true, action);
+    }
 
     /** 查询 plan 当前状态（刷新页面恢复面板用）。 */
     @GetMapping("/plans/{planId}/state")
@@ -108,11 +121,11 @@ public class AgentController {
     public ResponseEntity<Result<Map<String, Object>>> hitlConfirm(
             @PathVariable Long stepId,
             @RequestBody(required = false) Map<String, String> body) {
-        AgentStep step = stepMapper.selectById(stepId);
+        AgentStep step = readInTenant(() -> stepMapper.selectById(stepId));
         if (step == null) return ResponseEntity.ok(Result.fail("Step 不存在"));
         if (!"HITL_PENDING".equals(step.getStatus())) return ResponseEntity.ok(Result.fail("Step 非 HITL_PENDING 状态"));
 
-        AgentPlan plan = planMapper.selectById(step.getPlanId());
+        AgentPlan plan = readInTenant(() -> planMapper.selectById(step.getPlanId()));
         if (plan == null) return ResponseEntity.ok(Result.fail("Plan 不存在"));
         assertPlanAccessible(plan);
 
@@ -147,7 +160,7 @@ public class AgentController {
     @PostMapping("/plans/{planId}/cancel")
     @Audit(action = "AGENT_PLAN_CANCEL", resourceType = "AGENT_PLAN")
     public Result<Map<String, Object>> cancel(@PathVariable Long planId) {
-        AgentPlan plan = planMapper.selectById(planId);
+        AgentPlan plan = readInTenant(() -> planMapper.selectById(planId));
         assertPlanAccessible(plan);
         agentOrchestrator.cancel(planId, null);
         Map<String, Object> resp = new HashMap<>();
@@ -160,10 +173,10 @@ public class AgentController {
     @PostMapping("/steps/{stepId}/retry")
     @Audit(action = "AGENT_STEP_RETRY", resourceType = "AGENT_STEP")
     public Result<Map<String, Object>> retryStep(@PathVariable Long stepId) {
-        AgentStep step = stepMapper.selectById(stepId);
+        AgentStep step = readInTenant(() -> stepMapper.selectById(stepId));
         if (step == null) return Result.fail("Step 不存在");
 
-        AgentPlan plan = planMapper.selectById(step.getPlanId());
+        AgentPlan plan = readInTenant(() -> planMapper.selectById(step.getPlanId()));
         assertPlanAccessible(plan);
         WindowChains chains = resolveWindowChains(plan);
         AgentStepResult result = agentOrchestrator.retryStep(
@@ -184,9 +197,9 @@ public class AgentController {
     @PostMapping("/steps/{stepId}/skip")
     @Audit(action = "AGENT_STEP_SKIP", resourceType = "AGENT_STEP")
     public Result<Map<String, Object>> skipStep(@PathVariable Long stepId) {
-        AgentStep step = stepMapper.selectById(stepId);
+        AgentStep step = readInTenant(() -> stepMapper.selectById(stepId));
         if (step == null) return Result.fail("Step 不存在");
-        assertPlanAccessible(planMapper.selectById(step.getPlanId()));
+        assertPlanAccessible(readInTenant(() -> planMapper.selectById(step.getPlanId())));
         agentOrchestrator.skipStep(step.getPlanId(), step.getStepId(), null);
 
         Map<String, Object> resp = new HashMap<>();

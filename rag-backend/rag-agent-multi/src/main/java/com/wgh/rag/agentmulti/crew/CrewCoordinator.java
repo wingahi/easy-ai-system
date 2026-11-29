@@ -25,6 +25,7 @@ import com.wgh.rag.agentmulti.support.AgentEventStream;
 import com.wgh.rag.agentmulti.support.AgentInstanceExecutor;
 import com.wgh.rag.agentmulti.support.AgentResultCardBuilder;
 import com.wgh.rag.agentmulti.support.SseEventSender;
+import com.wgh.rag.common.security.AuthContextPropagation;
 import com.wgh.rag.workflow.engine.ConditionEvaluator;
 import com.wgh.rag.workflow.engine.VariableResolver;
 import lombok.RequiredArgsConstructor;
@@ -373,8 +374,9 @@ public class CrewCoordinator {
                     }
                     if (!submitted.add(nodeId)) continue;
 
-                    executor.submit(() -> executeParallelNode(run, agents, ctx, emitter,
-                            agentMap, nodeMap, outEdges, nodeId, pendingIn, frontier, submitted, session));
+                    // 并行线程不继承提交线程的登录/租户上下文，节点执行会写运行态与步骤表
+                    executor.submit(AuthContextPropagation.wrap(() -> executeParallelNode(run, agents, ctx, emitter,
+                            agentMap, nodeMap, outEdges, nodeId, pendingIn, frontier, submitted, session)));
                 }
             } catch (Throwable t) {
                 log.error("Crew Parallel dispatcher 异常", t);

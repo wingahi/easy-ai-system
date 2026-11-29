@@ -25,7 +25,7 @@ class NodeExecutorRegistryTest {
                         new WorkflowContextProperties(), org.mockito.Mockito.mock(RagMetrics.class)),
                 new RetrievalNodeExecutor(variableResolver, null),
                 new ToolNodeExecutor(variableResolver, null),
-                new WorkflowNodeExecutor(variableResolver, null, null, null),
+                new WorkflowNodeExecutor(variableResolver, null, null, null, null),
                 new ConditionNodeExecutor(variableResolver, new ConditionEvaluator()),
                 new LoopNodeExecutor(),
                 new VariableNodeExecutor(variableResolver),

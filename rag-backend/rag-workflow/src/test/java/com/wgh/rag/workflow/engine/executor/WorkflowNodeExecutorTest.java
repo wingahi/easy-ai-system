@@ -11,11 +11,13 @@ import com.wgh.rag.workflow.engine.WorkflowEngine;
 import com.wgh.rag.workflow.entity.Workflow;
 import com.wgh.rag.workflow.entity.WorkflowRun;
 import com.wgh.rag.workflow.mapper.WorkflowMapper;
+import com.wgh.rag.data.tenant.TenantTransactionTemplate;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.transaction.PlatformTransactionManager;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -46,7 +48,10 @@ class WorkflowNodeExecutorTest {
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     private WorkflowNodeExecutor executor() {
-        return new WorkflowNodeExecutor(variableResolver, workflowMapper, objectMapper, engineProvider);
+        // 直接执行的事务模板：单测不连库，仅验证读取走模板
+        TenantTransactionTemplate transactions = new TenantTransactionTemplate(
+                org.mockito.Mockito.mock(PlatformTransactionManager.class));
+        return new WorkflowNodeExecutor(variableResolver, workflowMapper, objectMapper, engineProvider, transactions);
     }
 
     /** 配置缺少 workflowId 时抛出 IllegalArgumentException */

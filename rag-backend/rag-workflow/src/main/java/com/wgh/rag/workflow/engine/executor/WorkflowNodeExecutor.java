@@ -31,15 +31,19 @@ public class WorkflowNodeExecutor implements NodeExecutor {
     private final WorkflowMapper workflowMapper;
     private final ObjectMapper objectMapper;
     private final ObjectProvider<WorkflowEngine> workflowEngineProvider;
+    /** RLS 依赖事务级租户 GUC：节点执行线程上读取工作流定义需显式租户事务。 */
+    private final com.wgh.rag.data.tenant.TenantTransactionTemplate tenantTransactions;
 
     public WorkflowNodeExecutor(VariableResolver variableResolver,
                                 WorkflowMapper workflowMapper,
                                 ObjectMapper objectMapper,
-                                ObjectProvider<WorkflowEngine> workflowEngineProvider) {
+                                ObjectProvider<WorkflowEngine> workflowEngineProvider,
+                                com.wgh.rag.data.tenant.TenantTransactionTemplate tenantTransactions) {
         this.variableResolver = variableResolver;
         this.workflowMapper = workflowMapper;
         this.objectMapper = objectMapper;
         this.workflowEngineProvider = workflowEngineProvider;
+        this.tenantTransactions = tenantTransactions;
     }
 
     @Override
@@ -56,7 +60,7 @@ public class WorkflowNodeExecutor implements NodeExecutor {
         Long subId = NodeConfigSupport.asLong(cfg.get("workflowId"));
         if (subId == null) throw new IllegalArgumentException("子流程节点缺少 workflowId");
 
-        Workflow subWorkflow = workflowMapper.selectById(subId);
+        Workflow subWorkflow = tenantTransactions.execute(true, () -> workflowMapper.selectById(subId));
         if (subWorkflow == null) throw new IllegalStateException("子流程不存在：" + subId);
 
         GraphValidator.GraphValidationResult vr = new GraphValidator()

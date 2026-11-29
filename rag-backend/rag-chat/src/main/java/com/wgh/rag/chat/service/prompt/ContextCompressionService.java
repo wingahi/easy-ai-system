@@ -10,6 +10,7 @@ import com.wgh.rag.chat.compression.SummaryHandler;
 import com.wgh.rag.chat.entity.ChatSession;
 import com.wgh.rag.chat.mapper.ChatSessionMapper;
 import com.wgh.rag.config.property.RagProperties;
+import com.wgh.rag.data.tenant.TenantTransactionTemplate;
 import com.wgh.rag.llm.entity.LlmModel;
 import com.wgh.rag.llm.factory.ModelCacheManager;
 import com.wgh.rag.llm.service.LlmModelService;
@@ -72,6 +73,9 @@ public class ContextCompressionService {
     private final ChatSessionMapper chatSessionMapper;
     /** 压缩责任链（按 order() 升序） */
     private final List<CompressionHandler> compressionHandlers;
+    /** 异步生成线程写回压缩结果时补事务与租户上下文；测试环境可为 null（退化为直接执行）。 */
+    @Autowired(required = false)
+    private TenantTransactionTemplate tenantTransactions;
 
     /** Spring 注入构造器（运行时）：注入所有压缩处理器并按 order() 排序成链 */
     @Autowired
@@ -350,7 +354,14 @@ public class ContextCompressionService {
             }
 
             if (affected > 0) {
-                chatSessionMapper.update(null, uw);
+                if (tenantTransactions == null) {
+                    chatSessionMapper.update(null, uw);
+                } else {
+                    tenantTransactions.execute(false, () -> {
+                        chatSessionMapper.update(null, uw);
+                        return null;
+                    });
+                }
                 log.info("压缩结果已保存到 session {}: midSummary={}, longTermFacts={}",
                         sessionId, needMid, needLong);
             }
