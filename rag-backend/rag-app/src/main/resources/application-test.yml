@@ -15,8 +15,8 @@ spring:
   datasource:
     driver-class-name: org.postgresql.Driver
     url: jdbc:postgresql://${TEST_DB_HOST:test-pg}:${TEST_DB_PORT:5432}/wgh_rag_test?currentSchema=public&stringtype=unspecified
-    username: ${TEST_DB_USERNAME:postgres}
-    password: ${TEST_DB_PASSWORD:postgres}
+    username: ${WGH_DB_USERNAME:wgh_app}
+    password: ${WGH_DB_PASSWORD:}
     hikari:
       maximum-pool-size: 10
       minimum-idle: 2
