@@ -6,6 +6,7 @@ import com.wgh.rag.auth.dto.UserResult;
 import com.wgh.rag.auth.security.LocalAuthProperties;
 import com.wgh.rag.auth.security.LocalTokenService;
 import com.wgh.rag.auth.entity.WghUser;
+import com.wgh.rag.auth.tenant.TenantService;
 import com.wgh.rag.common.exception.BusinessException;
 import com.wgh.rag.auth.mapper.RolePermissionMapper;
 import com.wgh.rag.auth.mapper.UserMapper;
@@ -44,6 +45,7 @@ public class LocalLoginService {
     private final LocalTokenService localTokenService;
     private final LocalAuthProperties localAuthProperties;
     private final AccountAuditService accountAuditService;
+    private final TenantService tenantService;
 
     public LocalLoginResult login(String username, String password) {
         if (!localAuthProperties.isEnabled()) {
@@ -93,13 +95,25 @@ public class LocalLoginService {
             throw new BusinessException(ResultCode.LOGIN_FAILED, "仅本地管理员或体验账号支持密码登录");
         }
 
+        // 登录即校验账号归属租户：空值回落默认租户，停用/下线租户直接拒绝。
+        // 否则会签发无租户或无效租户的凭证，表现为“登录成功但后续请求全部 401”。
+        String tenantId;
+        try {
+            tenantId = tenantService.resolveOrReject(user.getTenantId());
+        } catch (BusinessException e) {
+            log.warn("本地登录被拒：账号所属租户不可用 username={}, tenant={}, reason={}",
+                    name, user.getTenantId(), e.getMessage());
+            failLogin(name, "所属租户不可用");
+            throw e;
+        }
+
         LocalTokenService.IssuedToken issued =
                 localTokenService.issue(user.getUsername(), user.getId(), roles, user.getPasswordVersion(),
-                        user.getTenantId());
+                        tenantId);
         Set<String> permissions = loadPermissions(user.getId());
         boolean passwordMustChange = user.getPasswordMustChange() != null && user.getPasswordMustChange() == 1;
         accountAuditService.record(AccountAuditService.ACTION_LOGIN_SUCCESS, name, name, "SUCCESS", null,
-                user.getTenantId());
+                tenantId);
         log.info("本地登录成功 username={}, roles={}, trial={}, passwordMustChange={}",
                 name, roles, trial, passwordMustChange);
         return new LocalLoginResult(

@@ -1,6 +1,7 @@
 package com.wgh.rag.publicaccess.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.wgh.rag.common.exception.BusinessException;
 import com.wgh.rag.common.result.PageResult;
@@ -110,8 +111,12 @@ public class ApiKeyService {
             throw new BusinessException(ResultCode.RESOURCE_NOT_FOUND, "API Key 不存在");
         }
         assertOwnedOrAdmin(key);
-        key.setIpWhitelist(normalizeIpWhitelist(ipWhitelist));
-        apiKeyMapper.updateById(key);
+        // 显式 SET：updateById 默认忽略 null 字段，清空白名单时旧值会残留在库内
+        String normalized = normalizeIpWhitelist(ipWhitelist);
+        apiKeyMapper.update(null, new LambdaUpdateWrapper<ApiKey>()
+                .eq(ApiKey::getId, id)
+                .set(ApiKey::getIpWhitelist, normalized));
+        key.setIpWhitelist(normalized);
         log.info("更新 API Key IP 白名单: id={}, ipWhitelist={}, operator={}",
                 id, key.getIpWhitelist(), operator);
         key.setKeyHash(null);

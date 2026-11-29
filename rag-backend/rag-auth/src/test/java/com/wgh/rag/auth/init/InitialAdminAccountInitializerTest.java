@@ -9,6 +9,9 @@ import com.wgh.rag.auth.entity.WghUser;
 import com.wgh.rag.auth.mapper.RoleMapper;
 import com.wgh.rag.auth.mapper.UserMapper;
 import com.wgh.rag.auth.mapper.UserRoleMapper;
+import com.wgh.rag.auth.tenant.TenantService;
+import com.wgh.rag.common.exception.BusinessException;
+import com.wgh.rag.common.result.ResultCode;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -34,6 +37,7 @@ class InitialAdminAccountInitializerTest {
     private UserRoleMapper userRoleMapper;
     private RoleMapper roleMapper;
     private PasswordEncoder passwordEncoder;
+    private TenantService tenantService;
     private InitialAdminAccountInitializer initializer;
 
     @BeforeEach
@@ -44,9 +48,11 @@ class InitialAdminAccountInitializerTest {
         userMapper = mock(UserMapper.class);
         userRoleMapper = mock(UserRoleMapper.class);
         roleMapper = mock(RoleMapper.class);
+        tenantService = mock(TenantService.class);
+        when(tenantService.requireAssignable("default")).thenReturn("default");
         passwordEncoder = new BCryptPasswordEncoder();
         initializer = new InitialAdminAccountInitializer(userMapper, userRoleMapper, roleMapper,
-                passwordEncoder, new PasswordPolicy(new PasswordProperties()));
+                passwordEncoder, new PasswordPolicy(new PasswordProperties()), tenantService);
     }
 
     @Test
@@ -81,6 +87,7 @@ class InitialAdminAccountInitializerTest {
         verify(userMapper).insert(captor.capture());
         WghUser saved = captor.getValue();
         assertThat(saved.getUsername()).isEqualTo("admin");
+        assertThat(saved.getTenantId()).isEqualTo("default");
         assertThat(saved.getPasswordMustChange()).isEqualTo(1);
         assertThat(saved.getSource()).isEqualTo("local");
         assertThat(saved.getPasswordHash()).startsWith("$2");
@@ -112,5 +119,23 @@ class InitialAdminAccountInitializerTest {
         initializer.run(null);
 
         verify(userMapper, never()).insert(any(WghUser.class));
+    }
+
+    @Test
+    @DisplayName("默认租户不可用时跳过创建，避免账号落在空租户/停用租户")
+    void unavailableDefaultTenant_skipsCreation() throws Exception {
+        ReflectionTestUtils.setField(initializer, "initAdminPassword", "InitAdmin123");
+        when(userMapper.selectOne(any())).thenReturn(null);
+        WghRole role = new WghRole();
+        role.setId(1L);
+        role.setRoleCode("admin");
+        when(roleMapper.selectOne(any())).thenReturn(role);
+        when(tenantService.requireAssignable("default"))
+                .thenThrow(new BusinessException(ResultCode.PARAM_ERROR, "租户已停用或已下线：default"));
+
+        initializer.run(null);
+
+        verify(userMapper, never()).insert(any(WghUser.class));
+        verify(userRoleMapper, never()).insert(any(), any());
     }
 }

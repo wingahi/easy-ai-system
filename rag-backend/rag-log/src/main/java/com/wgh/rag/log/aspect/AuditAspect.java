@@ -14,10 +14,17 @@ import org.aspectj.lang.ProceedingJoinPoint;
 import org.aspectj.lang.annotation.Around;
 import org.aspectj.lang.annotation.Aspect;
 import org.aspectj.lang.reflect.MethodSignature;
+import org.springframework.context.ApplicationContext;
+import org.springframework.context.expression.BeanFactoryResolver;
+import org.springframework.context.expression.MethodBasedEvaluationContext;
+import org.springframework.core.DefaultParameterNameDiscoverer;
+import org.springframework.expression.ExpressionParser;
+import org.springframework.expression.spel.standard.SpelExpressionParser;
 import org.springframework.stereotype.Component;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 
+import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.stream.Collectors;
 
@@ -30,10 +37,15 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class AuditAspect {
 
+    private static final ExpressionParser SPEL_PARSER = new SpelExpressionParser();
+
     private final AuditLogService auditLogService;
+    private final ApplicationContext applicationContext;
 
     @Around("@annotation(audit)")
     public Object around(ProceedingJoinPoint pjp, Audit audit) throws Throwable {
+        // 在业务方法执行前解析目标租户：租户下线/停用后按 id 回查会失败，事后解析会退化成当前租户
+        String auditTenantId = resolveAuditTenant(pjp, audit);
         String status = AuditConstants.STATUS_SUCCESS;
         String error = null;
         try {
@@ -46,8 +58,8 @@ public class AuditAspect {
             try {
                 AuditLog entry = new AuditLog();
                 entry.setUsername(SecurityUtils.currentUsername());
-                // 租户归属以 TenantContext 为准，不再依赖参数猜测
-                entry.setTenantId(TenantContext.tenantIdOrDefault());
+                // 默认记当前租户；平台管理员操作其它租户时由 tenantIdSpEL 解析目标租户
+                entry.setTenantId(auditTenantId);
                 entry.setAction(audit.action());
                 entry.setResourceType(audit.resourceType());
                 entry.setResourceId(extractResourceId(pjp.getArgs()));
@@ -58,6 +70,30 @@ public class AuditAspect {
             } catch (Exception e) {
                 log.warn("审计切面构造日志失败: {}", e.getMessage());
             }
+        }
+    }
+
+    /**
+     * 解析审计行的租户归属：配置了 {@code tenantIdSpEL} 时按入参（可引用 Spring Bean）求值，
+     * 求值失败或结果为空时回退到当前 {@code TenantContext}。
+     */
+    private String resolveAuditTenant(ProceedingJoinPoint pjp, Audit audit) {
+        String expression = audit.tenantIdSpEL();
+        if (expression == null || expression.isBlank()) {
+            return TenantContext.tenantIdOrDefault();
+        }
+        try {
+            MethodSignature signature = (MethodSignature) pjp.getSignature();
+            Method method = signature.getMethod();
+            MethodBasedEvaluationContext context = new MethodBasedEvaluationContext(
+                    null, method, pjp.getArgs(), new DefaultParameterNameDiscoverer());
+            context.setBeanResolver(new BeanFactoryResolver(applicationContext));
+            Object value = SPEL_PARSER.parseExpression(expression).getValue(context);
+            String tenantId = value == null ? null : String.valueOf(value).trim();
+            return tenantId == null || tenantId.isEmpty() ? TenantContext.tenantIdOrDefault() : tenantId;
+        } catch (Exception e) {
+            log.warn("审计目标租户表达式解析失败: expr={}, err={}", expression, e.getMessage());
+            return TenantContext.tenantIdOrDefault();
         }
     }
 

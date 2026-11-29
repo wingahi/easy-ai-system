@@ -186,7 +186,8 @@ public class PublicShareController {
             HttpServletRequest request) {
         ShareLink link = access(token, password, ShareLinkService.SCOPE_WINDOW, request);
         ChatWindow window = loadTargetWindow(link);
-        return Result.success(windowService.createSession(window.getId(), visitorIdentifier(visitorId)));
+        return Result.success(writeInLinkTenant(link,
+                () -> windowService.createSession(window.getId(), visitorIdentifier(visitorId))));
     }
 
     @Operation(summary = "分享链接：删除访客会话（WINDOW 范围）")
@@ -198,7 +199,7 @@ public class PublicShareController {
             @RequestHeader(value = VISITOR_HEADER, required = false) String visitorId,
             HttpServletRequest request) {
         ShareLink link = access(token, password, ShareLinkService.SCOPE_WINDOW, request);
-        windowService.deleteSession(sessionId, visitorIdentifier(visitorId));
+        writeInLinkTenant(link, () -> windowService.deleteSession(sessionId, visitorIdentifier(visitorId)));
         return Result.success();
     }
 
@@ -255,10 +256,11 @@ public class PublicShareController {
                     new SseExecutionStreamSink(resumeEmitter), SseReplaySupport.wireCloseFlag(resumeEmitter));
             return resumeEmitter;
         }
-        shareLinkService.consumeUse(link);
+        writeInLinkTenant(link, () -> shareLinkService.consumeUse(link));
 
         if (sessionId == null) {
-            sessionId = windowService.createSession(window.getId(), identifier).getId();
+            sessionId = writeInLinkTenant(link,
+                    () -> windowService.createSession(window.getId(), identifier).getId());
         } else {
             final Long existingSessionId = sessionId;
             readInLinkTenant(link,
@@ -267,7 +269,7 @@ public class PublicShareController {
 
         String message = body.get("message") == null ? "" : String.valueOf(body.get("message")).trim();
         if (message.isEmpty()) {
-            shareLinkService.releaseUse(link);
+            writeInLinkTenant(link, () -> shareLinkService.releaseUse(link));
             throw new BusinessException(ResultCode.PARAM_ERROR, "消息内容不能为空");
         }
         List<String> images = parseImages(body.get("imageUrls"));
@@ -276,7 +278,7 @@ public class PublicShareController {
         StreamBillingObserver billingObserver = new StreamBillingObserver() {
             @Override
             public void onNoOutput() {
-                shareLinkService.releaseUse(link);
+                writeInLinkTenant(link, () -> shareLinkService.releaseUse(link));
             }
         };
 
@@ -285,12 +287,12 @@ public class PublicShareController {
         SseEmitter emitter = new SseEmitter(ChatConstants.SSE_TIMEOUT_MS);
         ChatStreamHandle handle;
         try {
-            handle = asVisitor(identifier, () ->
+            handle = writeInLinkTenant(link, () -> asVisitor(identifier, () ->
                     ragChatService.streamChat(window.getId(), chatSessionId, message, true, images,
-                            new SseExecutionStreamSink(emitter), billingObserver));
+                            new SseExecutionStreamSink(emitter), billingObserver)));
         } catch (RuntimeException e) {
             // 准入阶段同步失败（配额超限/事务回滚/执行器拒绝）：释放本次占用的分享次数
-            shareLinkService.releaseUse(link);
+            writeInLinkTenant(link, () -> shareLinkService.releaseUse(link));
             throw e;
         }
         emitter.onTimeout(handle::onTimeout);
@@ -309,7 +311,7 @@ public class PublicShareController {
         ShareLink link = access(token, password, ShareLinkService.SCOPE_KB, request);
         rateLimiter.acquire("share-kb", token + ":" + clientIpResolver.resolve(request),
                 request.getRequestURI());
-        shareLinkService.consumeUse(link);
+        writeInLinkTenant(link, () -> shareLinkService.consumeUse(link));
 
         String query = body.get("query") == null ? "" : String.valueOf(body.get("query")).trim();
         if (query.isEmpty()) throw new BusinessException(ResultCode.PARAM_ERROR, "query 不能为空");
@@ -383,6 +385,23 @@ public class PublicShareController {
      */
     private <T> T readInLinkTenant(ShareLink link, java.util.function.Supplier<T> action) {
         return transactions.execute(link.getTenantId(), true, action);
+    }
+
+    /**
+     * 匿名业务表写入：以分享链接所属租户开启读写事务（{@code app.tenant_id} GUC）。
+     * <p>
+     * 分享入口是匿名链路，没有登录态租户上下文；访客会话创建、分享次数消费/回补等写操作
+     * 若不在链接租户事务内执行，会被 RLS 过滤成 0 行（表现为 429「次数已用尽」或静默无效）。
+     */
+    private <T> T writeInLinkTenant(ShareLink link, java.util.function.Supplier<T> action) {
+        return transactions.execute(link.getTenantId(), false, action);
+    }
+
+    private void writeInLinkTenant(ShareLink link, Runnable action) {
+        writeInLinkTenant(link, () -> {
+            action.run();
+            return null;
+        });
     }
 
     private String visitorIdentifier(String visitorId) {

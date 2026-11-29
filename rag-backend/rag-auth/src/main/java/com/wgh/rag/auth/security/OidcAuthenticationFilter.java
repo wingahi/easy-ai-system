@@ -79,9 +79,20 @@ public class OidcAuthenticationFilter extends OncePerRequestFilter {
     protected void doFilterInternal(HttpServletRequest request,
                                     HttpServletResponse response,
                                     FilterChain filterChain) throws ServletException, IOException {
-
+        // 先清理，避免线程池复用时读到上一个请求残留的登录态
         LoginUser.clear();
+        try {
+            authenticateAndContinue(request, response, filterChain);
+        } finally {
+            // 请求结束必须清理：/api/public/** 免登录链路（@Order(1) 专用过滤链）不经过本过滤器，
+            // 若主链请求残留 LoginUser，线程复用后匿名分享请求会被识别成上一个登录用户。
+            LoginUser.clear();
+        }
+    }
 
+    private void authenticateAndContinue(HttpServletRequest request,
+                                         HttpServletResponse response,
+                                         FilterChain filterChain) throws ServletException, IOException {
         String requestURI = request.getRequestURI();
         if (isWhiteList(requestURI)) {
             filterChain.doFilter(request, response);

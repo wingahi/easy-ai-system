@@ -572,6 +572,7 @@ public class QuotaService {
     /**
      * 新建/更新某用户的自定义配额（按 username upsert）
      */
+    @Transactional
     public UserQuotaConfig saveUserConfig(UserQuotaConfig config) {
         if (config.getUsername() == null || config.getUsername().isBlank()) {
             throw new BusinessException(ResultCode.PARAM_ERROR, "用户名不能为空");
@@ -641,11 +642,13 @@ public class QuotaService {
      * 批量列出配额视图：自定义配置 ∪ 有用量记录的用户，按用户名过滤。
      * 注：分页在内存层做（用户量级小）；后续用户量大时可下沉 SQL。
      */
+    @Transactional(readOnly = true)
     public List<UserQuotaConfig> listAllUserConfigs() {
         return userQuotaConfigMapper.selectList(new LambdaQueryWrapper<UserQuotaConfig>()
                 .orderByAsc(UserQuotaConfig::getUsername));
     }
 
+    @Transactional(readOnly = true)
     public List<String> listUsernamesWithUsage() {
         return quotaUsageMapper.selectObjs(new LambdaQueryWrapper<QuotaUsage>()
                         .select(QuotaUsage::getUsername)

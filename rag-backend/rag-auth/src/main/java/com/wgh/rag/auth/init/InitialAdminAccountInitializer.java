@@ -4,10 +4,12 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.wgh.rag.auth.security.PasswordPolicy;
 import com.wgh.rag.auth.entity.WghRole;
 import com.wgh.rag.auth.entity.WghUser;
+import com.wgh.rag.auth.tenant.TenantService;
 import com.wgh.rag.common.exception.BusinessException;
 import com.wgh.rag.auth.mapper.RoleMapper;
 import com.wgh.rag.auth.mapper.UserMapper;
 import com.wgh.rag.auth.mapper.UserRoleMapper;
+import com.wgh.rag.common.security.TenantContext;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -38,6 +40,7 @@ public class InitialAdminAccountInitializer implements ApplicationRunner {
     private final RoleMapper roleMapper;
     private final PasswordEncoder passwordEncoder;
     private final PasswordPolicy passwordPolicy;
+    private final TenantService tenantService;
 
     @Value("${wgh.auth.init-admin.password:${WGH_INIT_ADMIN_PASSWORD:}}")
     private String initAdminPassword;
@@ -71,10 +74,22 @@ public class InitialAdminAccountInitializer implements ApplicationRunner {
             return;
         }
 
+        // 显式落在默认租户上，不依赖 wgh_user.tenant_id 的库默认值：
+        // 否则默认租户被下线/旧 schema 无默认值时，账号会落空租户，登录后所有请求被租户校验拒绝。
+        String tenantId;
+        try {
+            tenantId = tenantService.requireAssignable(TenantContext.DEFAULT_TENANT);
+        } catch (BusinessException e) {
+            log.error("默认租户 {} 不可用（{}），已跳过初始管理员创建；请先恢复该租户",
+                    TenantContext.DEFAULT_TENANT, e.getMessage());
+            return;
+        }
+
         WghUser user = new WghUser();
         user.setUsername(ADMIN_USERNAME);
         user.setPasswordHash(passwordEncoder.encode(initAdminPassword));
         user.setName("管理员");
+        user.setTenantId(tenantId);
         user.setStatus(1);
         user.setSource("local");
         user.setTrial(0);
@@ -84,7 +99,8 @@ public class InitialAdminAccountInitializer implements ApplicationRunner {
         try {
             userMapper.insert(user);
             userRoleMapper.insert(user.getId(), adminRole.getId());
-            log.info("已创建初始管理员账号 username={}，口令来自启动参数，首次登录需先修改密码", ADMIN_USERNAME);
+            log.info("已创建初始管理员账号 username={}, tenant={}，口令来自启动参数，首次登录需先修改密码",
+                    ADMIN_USERNAME, tenantId);
         } catch (DuplicateKeyException e) {
             log.warn("初始管理员账号已被并发创建，跳过 username={}", ADMIN_USERNAME);
         }

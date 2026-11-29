@@ -46,7 +46,7 @@ public class TenantAdminController {
     @Operation(summary = "创建租户")
     @PostMapping
     @RequiresPermission(AuthConstants.PERM_TENANT_MANAGE)
-    @Audit(action = "TENANT_CREATE", resourceType = "TENANT")
+    @Audit(action = "TENANT_CREATE", resourceType = "TENANT", tenantIdSpEL = "#body['code']")
     public Result<WghTenant> create(@RequestBody Map<String, Object> body) {
         String code = body.get("code") == null ? null : String.valueOf(body.get("code"));
         String name = body.get("name") == null ? null : String.valueOf(body.get("name"));
@@ -57,7 +57,8 @@ public class TenantAdminController {
     @Operation(summary = "更新租户基本信息")
     @PutMapping("/{id}")
     @RequiresPermission(AuthConstants.PERM_TENANT_UPDATE)
-    @Audit(action = "TENANT_UPDATE", resourceType = "TENANT")
+    @Audit(action = "TENANT_UPDATE", resourceType = "TENANT",
+            tenantIdSpEL = "@tenantService.requireById(#id).code")
     public Result<WghTenant> update(@PathVariable Long id, @RequestBody Map<String, Object> body) {
         String name = stringValue(body.get("name"));
         String plan = stringValue(body.get("plan"));
@@ -68,7 +69,8 @@ public class TenantAdminController {
     @Operation(summary = "启用/停用租户")
     @PatchMapping("/{id}/status")
     @RequiresPermission(AuthConstants.PERM_TENANT_MANAGE)
-    @Audit(action = "TENANT_STATUS_UPDATE", resourceType = "TENANT")
+    @Audit(action = "TENANT_STATUS_UPDATE", resourceType = "TENANT",
+            tenantIdSpEL = "@tenantService.requireById(#id).code")
     public Result<WghTenant> updateStatus(@PathVariable Long id, @RequestParam Integer status) {
         return Result.success(tenantService.updateStatus(id, status));
     }
@@ -76,7 +78,8 @@ public class TenantAdminController {
     @Operation(summary = "租户下线（逻辑删除，不删除业务数据）")
     @DeleteMapping("/{id}")
     @RequiresPermission(AuthConstants.PERM_TENANT_DISABLE)
-    @Audit(action = "TENANT_OFFLINE", resourceType = "TENANT")
+    @Audit(action = "TENANT_OFFLINE", resourceType = "TENANT",
+            tenantIdSpEL = "@tenantService.requireById(#id).code")
     public Result<Void> offline(@PathVariable Long id) {
         tenantService.offline(id);
         return Result.success(null);
@@ -92,7 +95,8 @@ public class TenantAdminController {
     @Operation(summary = "保存租户配额配置")
     @PutMapping("/{id}/quota")
     @RequiresPermission(AuthConstants.PERM_TENANT_QUOTA)
-    @Audit(action = "TENANT_QUOTA_UPDATE", resourceType = "TENANT")
+    @Audit(action = "TENANT_QUOTA_UPDATE", resourceType = "TENANT",
+            tenantIdSpEL = "@tenantService.requireById(#id).code")
     public Result<TenantQuotaView> saveQuota(@PathVariable Long id, @RequestBody Map<String, Object> body) {
         String tenantCode = tenantService.requireById(id).getCode();
         return Result.success(tenantQuotaConfigService.save(
@@ -114,7 +118,8 @@ public class TenantAdminController {
     @Operation(summary = "保存租户调度策略")
     @PutMapping("/{id}/schedule-policy")
     @RequiresPermission(AuthConstants.PERM_TENANT_SCHEDULE)
-    @Audit(action = "TENANT_SCHEDULE_UPDATE", resourceType = "TENANT")
+    @Audit(action = "TENANT_SCHEDULE_UPDATE", resourceType = "TENANT",
+            tenantIdSpEL = "@tenantService.requireById(#id).code")
     public Result<List<SchedulerPolicyView>> updateSchedulePolicy(
             @PathVariable Long id, @RequestBody List<SchedulerPolicyUpdate> updates) {
         String tenantCode = tenantService.requireById(id).getCode();

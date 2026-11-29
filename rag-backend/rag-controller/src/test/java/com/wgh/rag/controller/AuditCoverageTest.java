@@ -36,6 +36,7 @@ import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.context.ApplicationContext;
 import org.springframework.core.annotation.AnnotationUtils;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -64,7 +65,7 @@ import static org.mockito.Mockito.when;
 class AuditCoverageTest {
 
     private final AuditLogService auditLogService = mock(AuditLogService.class);
-    private final AuditAspect auditAspect = new AuditAspect(auditLogService);
+    private final AuditAspect auditAspect = new AuditAspect(auditLogService, mock(ApplicationContext.class));
 
     @AfterEach
     void tearDown() {

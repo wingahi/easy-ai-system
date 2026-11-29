@@ -6,6 +6,7 @@ import com.wgh.rag.auth.dto.LocalLoginResult;
 import com.wgh.rag.auth.security.LocalAuthProperties;
 import com.wgh.rag.auth.security.LocalTokenService;
 import com.wgh.rag.auth.entity.WghUser;
+import com.wgh.rag.auth.tenant.TenantService;
 import com.wgh.rag.common.exception.BusinessException;
 import com.wgh.rag.auth.mapper.RolePermissionMapper;
 import com.wgh.rag.auth.mapper.UserMapper;
@@ -41,6 +42,7 @@ class LocalLoginServiceTest {
     private UserRoleMapper userRoleMapper;
     private RolePermissionMapper rolePermissionMapper;
     private LocalTokenService localTokenService;
+    private TenantService tenantService;
     private LocalLoginService localLoginService;
 
     @BeforeAll
@@ -54,6 +56,8 @@ class LocalLoginServiceTest {
         userMapper = mock(UserMapper.class);
         userRoleMapper = mock(UserRoleMapper.class);
         rolePermissionMapper = mock(RolePermissionMapper.class);
+        tenantService = mock(TenantService.class);
+        when(tenantService.resolveOrReject(any())).thenReturn("default");
 
         LocalAuthProperties properties = new LocalAuthProperties();
         properties.setJwtSecret("unit-test-local-secret-0123456789abcdef0123456789");
@@ -63,7 +67,8 @@ class LocalLoginServiceTest {
                         mock(com.wgh.rag.log.mapper.AuditLogMapper.class),
                         mock(com.wgh.rag.data.tenant.TenantTransactionTemplate.class)));
         localLoginService = new LocalLoginService(userMapper, userRoleMapper,
-                rolePermissionMapper, passwordEncoder, localTokenService, properties, accountAuditService);
+                rolePermissionMapper, passwordEncoder, localTokenService, properties, accountAuditService,
+                tenantService);
     }
 
     private WghUser user(String username, String password, String source, Integer trial,
@@ -98,6 +103,20 @@ class LocalLoginServiceTest {
         Claims claims = localTokenService.verify(result.getToken());
         assertThat(claims.getSubject()).isEqualTo("admin");
         assertThat(claims.get("tokenType", String.class)).isEqualTo("local");
+        assertThat(claims.get(LocalTokenService.CLAIM_TENANT_ID, String.class)).isEqualTo("default");
+    }
+
+    @Test
+    @DisplayName("账号所属租户停用：登录直接拒绝，而不是签发无效租户凭证")
+    void disabledTenantRejected() {
+        user("admin", "admin", "local", 0, 1, null);
+        when(userRoleMapper.selectRoleCodesByUserId(1L)).thenReturn(List.of("admin"));
+        when(tenantService.resolveOrReject(any()))
+                .thenThrow(new BusinessException(ResultCode.TOKEN_INVALID, "租户已停用或已下线：default"));
+
+        assertThatThrownBy(() -> localLoginService.login("admin", "admin"))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("租户已停用或已下线");
     }
 
     @Test
@@ -212,7 +231,8 @@ class LocalLoginServiceTest {
                 rolePermissionMapper, passwordEncoder, localTokenService, properties,
                 new AccountAuditService(new com.wgh.rag.log.service.AuditLogService(
                         mock(com.wgh.rag.log.mapper.AuditLogMapper.class),
-                        mock(com.wgh.rag.data.tenant.TenantTransactionTemplate.class))));
+                        mock(com.wgh.rag.data.tenant.TenantTransactionTemplate.class))),
+                tenantService);
 
         assertThatThrownBy(() -> disabledService.login("admin", "admin"))
                 .isInstanceOf(BusinessException.class)
