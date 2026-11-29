@@ -70,7 +70,7 @@
 | H4 | 我的配额页 | PASS | 2026-11-03-27-my-quota.png | `/my/quota` 用量与上限展示正常 |
 | H5 | 统计页 | PASS | 2026-11-03-28-admin-stats.png | 统计卡片/图表正常 |
 | I1 | 开放访问页/分享列表 | PASS | 2026-11-03-29-open-access-tab.png | `/open-access` 分享 tab 正常 |
-| I2 | 创建分享链接 | PASS | 2026-11-03-30-share-create-dialog.png、2026-11-03-31-share-created.png | 分享 id=5「浏览器验证分享-20261103」，token `s_a0be9e14125f4420bbd83071bdc4a898`，密码 `test123test123`，有效期 7 天；创建后自动复制链接 |
+| I2 | 创建分享链接 | PASS | 2026-11-03-30-share-create-dialog.png、2026-11-03-31-share-created.png | 分享 id=5「浏览器验证分享-20261103」，token `s_a0be9e14125f4420bbd83071bdc4a898`，密码 `****`，有效期 7 天；创建后自动复制链接 |
 | I3 | 免登录访问分享密码页 | PASS | 2026-11-03-35-share-password-gate.png | 登出后打开 `/share/:token` 出现密码弹窗，未登录可到达 |
 | I4 | 分享错误密码处理 | PASS | 2026-11-03-36-share-wrong-password.png | 提示「访问密码错误，还可尝试 4 次」；同一错误出现两条 toast（见备注第 3 条） |
 | I5 | 分享匿名问答 | PASS | 2026-11-03-37-share-chat-anonymous.png、2026-11-03-38-share-anonymous-answer.png | 输入正确密码进入，匿名提问得到带来源的答案 |

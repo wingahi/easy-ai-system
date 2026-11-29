@@ -66,7 +66,7 @@
 
 | 编号 | 分类 | 用例 | 操作步骤 | 预期结果 |
 |------|------|------|---------|---------|
-| Auth-01 | 正常 | 正确账号登录 | POST /api/auth/login `{"username":"admin","password":"admin"}` | code=200，data.token 非空，expiresIn=86400 |
+| Auth-01 | 正常 | 正确账号登录 | POST /api/auth/login `{"username":"admin","password":"****"}` | code=200，data.token 非空，expiresIn=86400 |
 | Auth-02 | 边界 | 空用户名登录 | username="" | code≠200，不返回 token |
 | Auth-03 | 边界 | 空密码登录 | password="" | code≠200 |
 | Auth-04 | 异常 | 不存在的用户名 | username="nobody" | code≠200 |
@@ -1120,7 +1120,7 @@
 
 | 编号 | 分类 | 名称 | 前置条件 | 操作步骤 | 预期结果（HTTP / 业务码） | 覆盖类型 | 自动化落点 |
 |------|------|------|---------|---------|--------------------------|---------|-----------|
-| Auth-14 | 正常 | 本地管理员登录成功 | 已由初始化器创建 admin 账号 | `POST /api/auth/login`，body `{"username":"admin","password":"admin"}` | HTTP 200 / code 200；`data.token` 非空且为 HS256；`tokenType=local`；`expiresIn=7200`；`passwordMustChange=false`；`user.roles` 含 `admin`；`user.permissions` 含全部 10 个权限码 | 单元 + 接口 | `LocalLoginServiceTest`、`LocalAuthApiTest` |
+| Auth-14 | 正常 | 本地管理员登录成功 | 已由初始化器创建 admin 账号 | `POST /api/auth/login`，body `{"username":"admin","password":"****"}` | HTTP 200 / code 200；`data.token` 非空且为 HS256；`tokenType=local`；`expiresIn=7200`；`passwordMustChange=false`；`user.roles` 含 `admin`；`user.permissions` 含全部 10 个权限码 | 单元 + 接口 | `LocalLoginServiceTest`、`LocalAuthApiTest` |
 | Auth-15 | 正常 | 体验账号登录成功 | 用户 `source=local`、`trial=1`、角色 `viewer`、状态启用未过期 | 同上，使用该账号用户名与密码 | HTTP 200 / code 200；`user.roles=[viewer]`；`user.permissions` 为该角色实时权限；token 内 `pv` 等于数据库 `password_version` | 单元 + 接口 | `LocalLoginServiceTest`、`LocalAuthApiTest` |
 | Auth-16 | 异常 | 本地登录总开关关闭 | `wgh.auth.local.enabled=false` | 调用登录接口 | HTTP 200 / code 1005，message“本地账号登录已禁用”；不签发 token | 单元 | `LocalLoginServiceTest` |
 | Auth-17 | 边界 | 用户名或密码为空 | 分别提交 `username=""`、`password=""` | 调用登录接口 | HTTP 200 / code 2001，message“用户名和密码不能为空”；不签发 token | 单元 + 接口 | `LocalLoginServiceTest` |
