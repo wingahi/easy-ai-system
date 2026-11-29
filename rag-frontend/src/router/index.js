@@ -36,10 +36,10 @@ const routes = [
       { path: 'workflows/:id/edit', name: 'WorkflowEditor', component: () => import('../views/workflow/WorkflowEditor.vue'), meta: { title: '工作流编辑器' } },
       { path: 'multi-agent/crews', name: 'MultiAgentCrews', component: () => import('../views/multi-agent/MultiAgentCrews.vue'), meta: { title: '多 Agent 协作' } },
       { path: 'multi-agent/playground', name: 'MultiAgentPlayground', component: () => import('../views/multi-agent/MultiAgentPlayground.vue'), meta: { title: '多 Agent 运行调试' } },
-      { path: 'admin/stats', name: 'AdminStats', component: () => import('../views/admin/AdminStats.vue'), meta: { title: '审计与统计' } },
+      { path: 'admin/stats', name: 'AdminStats', component: () => import('../views/admin/AdminStats.vue'), meta: { title: '审计与统计', perm: 'audit:view' } },
       { path: 'admin/tasks', name: 'RunningTasks', component: () => import('../views/admin/RunningTasks.vue'), meta: { title: '运行中任务', requiresAdmin: true } },
       { path: 'admin/scheduler', name: 'SchedulerCenter', component: () => import('../views/admin/SchedulerCenter.vue'), meta: { title: '调度中心', requiresAdmin: true } },
-      { path: 'open-access', name: 'OpenAccess', component: () => import('../views/open/PublicAccess.vue'), meta: { title: '开放平台' } },
+      { path: 'open-access', name: 'OpenAccess', component: () => import('../views/open/PublicAccess.vue'), meta: { title: '开放平台', permAny: ['apikey:manage', 'share:manage'] } },
       { path: 'admin/quota', name: 'QuotaManagement', component: () => import('../views/admin/QuotaManagement.vue'), meta: { title: '用户配额管理', requiresAdmin: true } },
       { path: 'admin/tenants', name: 'TenantManagement', component: () => import('../views/admin/TenantManagement.vue'), meta: { title: '租户管理', requiresAdmin: true } },
       { path: 'admin/users', name: 'UserManagement', component: () => import('../views/admin/UserManagement.vue'), meta: { title: '用户管理', requiresAdmin: true } },
@@ -93,6 +93,15 @@ router.beforeEach(async (to) => {
 
   // 管理页面：按后端返回的角色判断（后端接口另有 admin 校验）
   if (to.meta?.requiresAdmin && !userStore.isAdmin) {
+    return { path: '/' }
+  }
+
+  // 权限码守卫：无对应权限的入口直接回首页，避免看到管理端页面
+  if (to.meta?.perm && !userStore.hasPerm(to.meta.perm)) {
+    return { path: '/' }
+  }
+  if (Array.isArray(to.meta?.permAny) && to.meta.permAny.length
+      && !to.meta.permAny.some((code) => userStore.hasPerm(code))) {
     return { path: '/' }
   }
 

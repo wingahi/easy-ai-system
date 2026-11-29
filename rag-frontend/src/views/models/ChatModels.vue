@@ -2,7 +2,7 @@
   <div class="page-container">
     <div class="page-header">
       <h2>大模型配置</h2>
-      <el-button type="primary" :icon="Plus" @click="openDialog()">新增模型</el-button>
+      <el-button v-if="userStore.hasPerm('model:manage')" type="primary" :icon="Plus" @click="openDialog()">新增模型</el-button>
     </div>
 
     <div class="card">
@@ -42,8 +42,8 @@
         </el-table-column>
         <el-table-column label="操作" width="180" fixed="right">
           <template #default="{ row }">
-            <el-button link type="primary" @click="openDialog(row)">编辑</el-button>
-            <el-popconfirm title="确认删除？" @confirm="del(row)">
+            <el-button v-if="userStore.hasPerm('model:manage')" link type="primary" @click="openDialog(row)">编辑</el-button>
+            <el-popconfirm v-if="userStore.hasPerm('model:manage')" title="确认删除？" @confirm="del(row)">
               <template #reference><el-button link type="danger">删除</el-button></template>
             </el-popconfirm>
           </template>
@@ -116,6 +116,9 @@ import { ElMessage } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
 import { chatModelPage, chatModelCreate, chatModelUpdate, chatModelDelete, CHAT_MODEL_PROVIDERS } from '../../api'
 import { validateForm } from '../../utils/form'
+import { useUserStore } from '../../stores/user'
+
+const userStore = useUserStore()
 
 const chatProviders = CHAT_MODEL_PROVIDERS
 const providerLabel = (value) => {

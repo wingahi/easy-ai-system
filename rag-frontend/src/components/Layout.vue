@@ -18,7 +18,7 @@
           <template #title>知识库管理</template>
         </el-menu-item>
         
-        <el-sub-menu index="models">
+        <el-sub-menu v-if="userStore.hasPerm('model:read')" index="models">
           <template #title>
             <el-icon><Cpu /></el-icon>
             <span>模型管理</span>
@@ -28,35 +28,35 @@
           <el-menu-item index="/models/rerank">重排序模型</el-menu-item>
         </el-sub-menu>
         
-        <el-sub-menu index="chat">
+        <el-sub-menu v-if="userStore.hasPerm('chat:manage') || userStore.hasPerm('prompt:edit')" index="chat">
           <template #title>
             <el-icon><ChatDotRound /></el-icon>
             <span>聊天管理</span>
           </template>
-          <el-menu-item index="/chat/windows">聊天窗口</el-menu-item>
-          <el-menu-item index="/prompt/templates">Prompt 模板</el-menu-item>
+          <el-menu-item v-if="userStore.hasPerm('chat:manage')" index="/chat/windows">聊天窗口</el-menu-item>
+          <el-menu-item v-if="userStore.hasPerm('prompt:edit')" index="/prompt/templates">Prompt 模板</el-menu-item>
         </el-sub-menu>
         
-        <el-menu-item index="/tools">
+        <el-menu-item v-if="userStore.hasPerm('tool:use') || userStore.hasPerm('chat:manage')" index="/tools">
           <el-icon><SetUp /></el-icon>
           <template #title>工具管理</template>
         </el-menu-item>
 
-        <el-menu-item index="/workflows">
+        <el-menu-item v-if="userStore.hasPerm('workflow:use') || userStore.hasPerm('workflow:edit')" index="/workflows">
           <el-icon><Share /></el-icon>
           <template #title>工作流编排</template>
         </el-menu-item>
 
-        <el-sub-menu index="multi-agent">
+        <el-sub-menu v-if="userStore.hasPerm('agent:use') || userStore.hasPerm('agent:manage')" index="multi-agent">
           <template #title>
             <el-icon><Connection /></el-icon>
             <span>多 Agent 协作</span>
           </template>
-          <el-menu-item index="/multi-agent/crews">Crew 管理</el-menu-item>
-          <el-menu-item index="/multi-agent/playground">运行调试</el-menu-item>
+          <el-menu-item v-if="userStore.hasPerm('agent:manage')" index="/multi-agent/crews">Crew 管理</el-menu-item>
+          <el-menu-item v-if="userStore.hasPerm('agent:use') && userStore.hasPerm('agent:manage')" index="/multi-agent/playground">运行调试</el-menu-item>
         </el-sub-menu>
 
-        <el-menu-item index="/admin/stats">
+        <el-menu-item v-if="userStore.hasPerm('audit:view')" index="/admin/stats">
           <el-icon><DataAnalysis /></el-icon>
           <template #title>审计与统计</template>
         </el-menu-item>
@@ -71,7 +71,7 @@
           <template #title>调度中心</template>
         </el-menu-item>
 
-        <el-menu-item index="/open-access">
+        <el-menu-item v-if="userStore.hasPerm('apikey:manage') || userStore.hasPerm('share:manage')" index="/open-access">
           <el-icon><Link /></el-icon>
           <template #title>开放平台</template>
           <span class="menu-hint">分享 / Widget / API</span>
@@ -82,7 +82,7 @@
           <template #title>用户配额</template>
         </el-menu-item>
 
-        <el-menu-item v-if="userStore.isAdmin" index="/admin/tenants">
+        <el-menu-item v-if="userStore.isAdmin && userStore.hasPerm('tenant:manage')" index="/admin/tenants">
           <el-icon><OfficeBuilding /></el-icon>
           <template #title>租户管理</template>
         </el-menu-item>

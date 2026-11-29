@@ -93,11 +93,14 @@ WHERE r.role_code = 'admin'
 ON CONFLICT DO NOTHING;
 
 -- editor 角色权限
+-- chat:manage：聊天窗口与工具（含 Skill 目录）管理的实际校验码，editor 职责含工具管理
+-- agent:manage：多 Agent Crew 编排（列表/新建/编辑/删除），与工作流编辑同属编排能力
 INSERT INTO wgh_role_permission (role_id, permission_id)
 SELECT r.id, p.id
 FROM wgh_role r
 JOIN wgh_permission p ON p.perm_code IN
-    ('kb:read', 'kb:write', 'agent:use', 'workflow:use', 'workflow:edit', 'tool:use', 'prompt:edit', 'model:read')
+    ('kb:read', 'kb:write', 'agent:use', 'agent:manage', 'chat:manage',
+     'workflow:use', 'workflow:edit', 'tool:use', 'prompt:edit', 'model:read')
 WHERE r.role_code = 'editor'
 ON CONFLICT DO NOTHING;
 

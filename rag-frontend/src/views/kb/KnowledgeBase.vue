@@ -2,7 +2,7 @@
   <div class="page-container">
     <div class="page-header">
       <h2>知识库管理</h2>
-      <el-button type="primary" :icon="Plus" @click="openDialog()">新建知识库</el-button>
+      <el-button v-if="userStore.hasPerm('kb:write')" type="primary" :icon="Plus" @click="openDialog()">新建知识库</el-button>
     </div>
 
     <!-- 统计 -->
@@ -59,9 +59,9 @@
               <el-button link type="primary" @click="goFiles(row)">文件</el-button>
               <el-button link type="primary" @click="goConnectors(row)">数据源</el-button>
               <el-button link type="primary" @click="goSearch(row)">搜索</el-button>
-              <el-button link type="warning" @click="openTagDialog(row)">标签</el-button>
-              <el-button link type="primary" @click="openDialog(row)">编辑</el-button>
-              <el-popconfirm title="确认删除？" @confirm="del(row)">
+              <el-button v-if="userStore.hasPerm('kb:write')" link type="warning" @click="openTagDialog(row)">标签</el-button>
+              <el-button v-if="userStore.hasPerm('kb:write')" link type="primary" @click="openDialog(row)">编辑</el-button>
+              <el-popconfirm v-if="userStore.hasPerm('kb:delete')" title="确认删除？" @confirm="del(row)">
                 <template #reference>
                   <el-button link type="danger">删除</el-button>
                 </template>

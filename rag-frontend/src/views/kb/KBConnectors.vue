@@ -60,7 +60,7 @@
               <el-button link type="primary" :loading="syncingId === row.id" @click="sync(row)">立即同步</el-button>
               <el-button link type="primary" @click="openRuns(row)">运行记录</el-button>
               <el-button link type="primary" @click="openDialog(row)">编辑</el-button>
-              <el-popconfirm title="确认删除该连接器？已入库文件不会被删除" @confirm="del(row)">
+              <el-popconfirm v-if="userStore.hasPerm('kb:delete')" title="确认删除该连接器？已入库文件不会被删除" @confirm="del(row)">
                 <template #reference>
                   <el-button link type="danger">删除</el-button>
                 </template>
@@ -152,7 +152,9 @@ import {
   kbConnectorSync, kbConnectorRuns
 } from '../../api'
 import { validateForm } from '../../utils/form'
+import { useUserStore } from '../../stores/user'
 
+const userStore = useUserStore()
 const route = useRoute()
 const kbId = route.params.id
 
