@@ -70,7 +70,7 @@
 
 ## 4. 架构与技术栈
 
-后端为 24 个 Maven 模块的 Spring Boot 应用，核心依赖方向为 `rag-controller → rag-chat → rag-kb → rag-llm`，业务数据与向量共用 PostgreSQL + pgvector；完整模块树、依赖约束、关键设计与技术栈见 [工程结构与技术栈](docs/reference/engineering-structure.md)。
+后端为 24 个 Maven 模块的 Spring Boot 应用，核心依赖方向为 `rag-controller → rag-chat → rag-kb → rag-llm`，业务数据与向量共用 PostgreSQL + pgvector；业务 SQL 统一收敛在各模块的 MyBatis XML（`src/main/resources/mapper/`），仅连接/会话绑定、运行期表名与 DDL 类 SQL 集中保留在 4 个专用类中。完整模块树、依赖约束、关键设计与技术栈见 [工程结构与技术栈](docs/reference/engineering-structure.md)。
 
 ---
 
