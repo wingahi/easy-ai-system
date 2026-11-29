@@ -12,11 +12,12 @@
           </div>
           <el-progress :percentage="chunkPercent" :stroke-width="6" :show-text="false" />
         </div>
-        <el-button v-else-if="pendingUpload" type="warning" plain @click="resumeChunkUpload">
+        <el-button v-if="pendingUpload && userStore.hasPerm('kb:write')" type="warning" plain @click="resumeChunkUpload">
           继续上传（{{ chunkPercent }}%）
         </el-button>
         <el-button :icon="DataAnalysis" @click="$router.push(`/kb/${kbId}/evaluation`)">检索评测</el-button>
         <el-upload
+          v-if="userStore.hasPerm('kb:write')"
           :show-file-list="false"
           :before-upload="beforeUpload"
           :http-request="doUpload"
@@ -65,10 +66,10 @@
           <template #default="{ row }">
             <div class="table-actions">
               <el-button link type="primary" @click="preview(row)">预览</el-button>
-              <el-button link type="primary" @click="resplit(row)">重切</el-button>
-              <el-button link type="primary" @click="openTagDialog(row)">标签</el-button>
+              <el-button v-if="userStore.hasPerm('kb:write')" link type="primary" @click="resplit(row)">重切</el-button>
+              <el-button v-if="userStore.hasPerm('kb:write')" link type="primary" @click="openTagDialog(row)">标签</el-button>
               <el-button link type="primary" @click="openVersionDialog(row)">版本</el-button>
-              <el-popconfirm title="确认删除？" @confirm="del(row)">
+              <el-popconfirm v-if="userStore.hasPerm('kb:delete')" title="确认删除？" @confirm="del(row)">
                 <template #reference><el-button link type="danger">删除</el-button></template>
               </el-popconfirm>
             </div>
@@ -154,7 +155,7 @@
         <el-table-column prop="createTime" label="创建时间" width="200">
           <template #default="{ row }">{{ formatTime(row.createTime) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="120">
+        <el-table-column v-if="userStore.hasPerm('kb:write')" label="操作" width="120">
           <template #default="{ row }">
             <el-button
               link
@@ -180,6 +181,9 @@ import {
   kbChunkInit, kbChunkUpload, kbChunkComplete,
   tagList, kbFileTags, kbFileSetTags, kbFileVersions, kbFileRollback
 } from '../../api'
+import { useUserStore } from '../../stores/user'
+
+const userStore = useUserStore()
 
 const route = useRoute()
 const kbId = route.params.id

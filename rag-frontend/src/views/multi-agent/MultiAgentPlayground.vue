@@ -200,6 +200,7 @@ import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { ArrowLeft, Loading, Tools, VideoPlay } from '@element-plus/icons-vue'
 import { renderMarkdown } from '../../utils/markdown'
+import { STORAGE_KEYS } from '../../utils/constants'
 import {
   multiAgentCrewList, multiAgentRunState, multiAgentCreateRun, multiAgentCancelRun,
   streamMultiAgentRun, streamMultiAgentHitl
@@ -207,7 +208,9 @@ import {
 
 const route = useRoute()
 
-const HISTORY_KEY = 'wgh_multi_agent_history'
+const HISTORY_KEY_PREFIX = 'wgh_multi_agent_history'
+// 运行历史按用户隔离：同一浏览器切换账号后不能看到他人的 Run（后端也会按租户/归属拒绝）
+const historyKey = () => `${HISTORY_KEY_PREFIX}:${localStorage.getItem(STORAGE_KEYS.USERNAME) || 'anonymous'}`
 const PALETTE = ['#409eff', '#67c23a', '#e6a23c', '#f56c6c', '#909399', '#9254de', '#13c2c2', '#eb2f96']
 
 const crews = ref([])
@@ -323,11 +326,11 @@ const scrollToBottom = () => {
 // ==================== 历史记录（localStorage） ====================
 
 function loadHistory() {
-  try { return JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]') } catch { return [] }
+  try { return JSON.parse(localStorage.getItem(historyKey()) || '[]') } catch { return [] }
 }
 
 const persistHistory = () => {
-  try { localStorage.setItem(HISTORY_KEY, JSON.stringify(history.value.slice(0, 30))) } catch { /* ignore */ }
+  try { localStorage.setItem(historyKey(), JSON.stringify(history.value.slice(0, 30))) } catch { /* ignore */ }
 }
 
 const upsertHistory = (entry) => {

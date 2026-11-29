@@ -5,7 +5,7 @@
         <el-button :icon="ArrowLeft" circle @click="$router.push(`/kb/${kbId}/files`)" />
         <h2>{{ kb?.name }} - 检索评测</h2>
       </div>
-      <el-button type="primary" :icon="Plus" @click="openAdd">新增标注</el-button>
+      <el-button v-if="userStore.hasPerm('kb:write')" type="primary" :icon="Plus" @click="openAdd">新增标注</el-button>
     </div>
 
     <!-- 版本化评测数据集 -->
@@ -17,8 +17,8 @@
                    placeholder="选择数据集" @change="onDatasetChange">
           <el-option v-for="d in datasets" :key="d.id" :label="d.name" :value="d.id" />
         </el-select>
-        <el-button size="small" @click="openDatasetDialog">新建数据集</el-button>
-        <el-popconfirm v-if="selectedDatasetId" title="确认删除该数据集？用例与历史结果保留归档" @confirm="removeDataset">
+        <el-button v-if="userStore.hasPerm('kb:write')" size="small" @click="openDatasetDialog">新建数据集</el-button>
+        <el-popconfirm v-if="selectedDatasetId && userStore.hasPerm('kb:write')" title="确认删除该数据集？用例与历史结果保留归档" @confirm="removeDataset">
           <template #reference><el-button size="small" link type="danger">删除数据集</el-button></template>
         </el-popconfirm>
 
@@ -31,8 +31,8 @@
         <el-input-number v-model="dsTopK" :min="1" :max="20" size="small" />
         <span class="eval-label">混合检索</span>
         <el-switch v-model="dsHybrid" />
-        <el-button size="small" type="primary" :disabled="!selectedDatasetId" @click="openCaseDialog()">新增用例</el-button>
-        <el-button size="small" type="primary" :loading="dsEvalLoading" :disabled="!selectedDatasetId"
+        <el-button v-if="userStore.hasPerm('kb:write')" size="small" type="primary" :disabled="!selectedDatasetId" @click="openCaseDialog()">新增用例</el-button>
+        <el-button v-if="userStore.hasPerm('kb:write')" size="small" type="primary" :loading="dsEvalLoading" :disabled="!selectedDatasetId"
                    @click="runDatasetEvaluate">运行该版本评测</el-button>
       </div>
 
@@ -45,7 +45,7 @@
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="120">
+        <el-table-column v-if="userStore.hasPerm('kb:write')" label="操作" width="120">
           <template #default="{ row }">
             <el-button link type="primary" @click="openCaseDialog(row)">编辑</el-button>
             <el-popconfirm title="确认删除该用例？将生成新版本" @confirm="removeCase(row)">
@@ -127,7 +127,7 @@
         <el-input-number v-model="topK" :min="1" :max="20" size="small" />
         <span class="eval-label">混合检索</span>
         <el-switch v-model="hybrid" />
-        <el-button type="primary" :loading="evalLoading" @click="runEvaluate">运行评测</el-button>
+        <el-button v-if="userStore.hasPerm('kb:write')" type="primary" :loading="evalLoading" @click="runEvaluate">运行评测</el-button>
       </div>
 
       <el-table :data="groundTruths" v-loading="gtLoading" stripe size="small">
@@ -142,7 +142,7 @@
         <el-table-column label="创建时间" width="180">
           <template #default="{ row }">{{ formatTime(row.createTime) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="90">
+        <el-table-column v-if="userStore.hasPerm('kb:write')" label="操作" width="90">
           <template #default="{ row }">
             <el-popconfirm title="确认删除该标注？" @confirm="removeGroundTruth(row)">
               <template #reference><el-button link type="danger">删除</el-button></template>
@@ -277,7 +277,9 @@ import {
   kbEvalCaseList, kbEvalCaseCreate, kbEvalCaseUpdate, kbEvalCaseDelete,
   kbEvalDatasetEvaluate, kbEvalRunStatus, kbEvalResultList, kbEvalResultCompare
 } from '../../api'
+import { useUserStore } from '../../stores/user'
 
+const userStore = useUserStore()
 const route = useRoute()
 const kbId = route.params.id
 

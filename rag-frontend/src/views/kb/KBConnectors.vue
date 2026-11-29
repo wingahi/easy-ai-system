@@ -6,7 +6,7 @@
         <h2>{{ kb?.name }} - 数据源连接器</h2>
       </div>
       <div style="display:flex;gap:8px;align-items:center">
-        <el-button type="primary" :icon="Plus" @click="openDialog()">新建连接器</el-button>
+        <el-button v-if="userStore.hasPerm('kb:write')" type="primary" :icon="Plus" @click="openDialog()">新建连接器</el-button>
       </div>
     </div>
 
@@ -57,9 +57,9 @@
         <el-table-column label="操作" width="250" fixed="right">
           <template #default="{ row }">
             <div class="table-actions">
-              <el-button link type="primary" :loading="syncingId === row.id" @click="sync(row)">立即同步</el-button>
+              <el-button v-if="userStore.hasPerm('kb:write')" link type="primary" :loading="syncingId === row.id" @click="sync(row)">立即同步</el-button>
               <el-button link type="primary" @click="openRuns(row)">运行记录</el-button>
-              <el-button link type="primary" @click="openDialog(row)">编辑</el-button>
+              <el-button v-if="userStore.hasPerm('kb:write')" link type="primary" @click="openDialog(row)">编辑</el-button>
               <el-popconfirm v-if="userStore.hasPerm('kb:delete')" title="确认删除该连接器？已入库文件不会被删除" @confirm="del(row)">
                 <template #reference>
                   <el-button link type="danger">删除</el-button>

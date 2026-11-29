@@ -47,7 +47,7 @@
           <template #title>工作流编排</template>
         </el-menu-item>
 
-        <el-sub-menu v-if="userStore.hasPerm('agent:use') || userStore.hasPerm('agent:manage')" index="multi-agent">
+        <el-sub-menu v-if="userStore.hasPerm('agent:manage')" index="multi-agent">
           <template #title>
             <el-icon><Connection /></el-icon>
             <span>多 Agent 协作</span>
