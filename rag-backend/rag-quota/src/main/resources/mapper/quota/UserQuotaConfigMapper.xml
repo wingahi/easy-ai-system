@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.wgh.rag.quota.mapper.UserQuotaConfigMapper">
+
+    <!--
+      查询某用户的配置（包含已逻辑删除记录）。
+      用于「恢复默认」后再次保存时复用同一行，避免 username 唯一键冲突。
+    -->
+    <select id="selectAnyByUsername" resultType="com.wgh.rag.quota.entity.UserQuotaConfig">
+        SELECT * FROM wgh_user_quota_config WHERE username = #{username} ORDER BY id DESC LIMIT 1
+    </select>
+
+    <!-- 复活并覆盖已逻辑删除的配置行（enabled 用 0/1，避免 PostgreSQL smallint 类型不匹配） -->
+    <update id="restoreDeleted">
+        UPDATE wgh_user_quota_config
+        SET deleted = 0,
+            period = #{period},
+            chat_limit = #{chatLimit},
+            token_limit = #{tokenLimit},
+            enabled = #{enabled},
+            remark = #{remark},
+            update_time = CURRENT_TIMESTAMP
+        WHERE id = #{id}
+    </update>
+
+</mapper>

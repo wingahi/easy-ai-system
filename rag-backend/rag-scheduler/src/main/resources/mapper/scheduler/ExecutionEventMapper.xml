@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.wgh.rag.scheduler.mapper.ExecutionEventMapper">
+
+    <!-- 读取指定序号之后的事件，按 seq 升序 -->
+    <select id="selectAfter" resultType="com.wgh.rag.scheduler.entity.ExecutionEventRecord">
+        SELECT id, execution_id, seq, event_type, payload_json, create_time
+        FROM wgh_execution_event
+        WHERE execution_id = #{executionId} AND seq > #{fromSeq}
+        ORDER BY seq ASC
+        LIMIT #{limit}
+    </select>
+
+    <!-- 清理终态执行的历史事件，避免事件表无限增长 -->
+    <delete id="purgeBefore">
+        DELETE FROM wgh_execution_event
+        WHERE create_time <![CDATA[<]]> #{before}
+    </delete>
+
+</mapper>

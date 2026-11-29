@@ -2,11 +2,8 @@ package com.wgh.rag.quota.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.wgh.rag.quota.entity.QuotaUsage;
-import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
-import org.apache.ibatis.annotations.Select;
-import org.apache.ibatis.annotations.Update;
 import org.springframework.dao.DuplicateKeyException;
 
 /**
@@ -18,20 +15,9 @@ public interface QuotaUsageMapper extends BaseMapper<QuotaUsage> {
     /**
      * 累加当期用量（原子 UPDATE，已存在行并发安全）
      */
-    @Update("""
-            UPDATE wgh_quota_usage
-            SET chat_count = chat_count + #{chatDelta},
-                token_used = token_used + #{tokenDelta},
-                update_time = CURRENT_TIMESTAMP
-            WHERE username = #{username} AND date_key = #{dateKey}
-            """)
     int incrementExisting(@Param("username") String username, @Param("dateKey") String dateKey,
                           @Param("chatDelta") int chatDelta, @Param("tokenDelta") long tokenDelta);
 
-    @Insert("""
-            INSERT INTO wgh_quota_usage (username, date_key, chat_count, token_used)
-            VALUES (#{username}, #{dateKey}, #{chatDelta}, #{tokenDelta})
-            """)
     int insertRow(@Param("username") String username, @Param("dateKey") String dateKey,
                   @Param("chatDelta") int chatDelta, @Param("tokenDelta") long tokenDelta);
 
@@ -40,36 +26,16 @@ public interface QuotaUsageMapper extends BaseMapper<QuotaUsage> {
      * <p>条件与自增在同一条 UPDATE 内完成，依赖数据库行锁保证多实例并发下的原子性，
      * 消除「先查用量再累加」的超发窗口。返回 0 表示已超限或行不存在。</p>
      */
-    @Update("""
-            UPDATE wgh_quota_usage
-               SET chat_count = chat_count + 1,
-                   update_time = CURRENT_TIMESTAMP
-             WHERE username = #{username}
-               AND date_key = #{dateKey}
-               AND chat_count < #{chatLimit}
-            """)
     int incrementChatWithinLimit(@Param("username") String username, @Param("dateKey") String dateKey,
                                  @Param("chatLimit") int chatLimit);
 
     /** 判断当期用量行是否存在（用于区分「已超限」与「首次计数」） */
-    @Select("""
-            SELECT COUNT(1) FROM wgh_quota_usage
-             WHERE username = #{username} AND date_key = #{dateKey}
-            """)
     int countExisting(@Param("username") String username, @Param("dateKey") String dateKey);
 
     /**
      * 原子退回一次对话计数：仅当 chat_count &gt; 0 时减一，避免退款把计数减成负数。
      * <p>返回 0 表示当期行不存在或计数已为 0（无实际退款）。</p>
      */
-    @Update("""
-            UPDATE wgh_quota_usage
-               SET chat_count = chat_count - 1,
-                   update_time = CURRENT_TIMESTAMP
-             WHERE username = #{username}
-               AND date_key = #{dateKey}
-               AND chat_count > 0
-            """)
     int decrementChatAtomically(@Param("username") String username, @Param("dateKey") String dateKey);
 
     /**
@@ -79,15 +45,6 @@ public interface QuotaUsageMapper extends BaseMapper<QuotaUsage> {
      *
      * @return 0 表示行不存在、计数已为 0 或纪元已变化（不做回退）
      */
-    @Update("""
-            UPDATE wgh_quota_usage
-               SET chat_count = chat_count - 1,
-                   update_time = CURRENT_TIMESTAMP
-             WHERE username = #{username}
-               AND date_key = #{dateKey}
-               AND chat_count > 0
-               AND usage_epoch = #{usageEpoch}
-            """)
     int decrementChatAtomicallyForEpoch(@Param("username") String username,
                                         @Param("dateKey") String dateKey,
                                         @Param("usageEpoch") long usageEpoch);
@@ -144,15 +101,5 @@ public interface QuotaUsageMapper extends BaseMapper<QuotaUsage> {
      * 清零某用户当期用量（管理端「重置用量」），并自增计数纪元。
      * <p>纪元自增后，重置前产生的扣费流水退款时不会再回退重置后的计数。</p>
      */
-    @Update("""
-            UPDATE wgh_quota_usage
-               SET chat_count = 0,
-                   token_used = 0,
-                   usage_epoch = COALESCE(usage_epoch, 0) + 1,
-                   update_time = CURRENT_TIMESTAMP
-             WHERE username = #{username}
-               AND date_key = #{dateKey}
-               AND deleted = 0
-            """)
     int resetUsage(@Param("username") String username, @Param("dateKey") String dateKey);
 }

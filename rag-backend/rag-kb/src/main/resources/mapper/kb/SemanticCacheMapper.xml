@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.wgh.rag.kb.mapper.SemanticCacheMapper">
+
+    <!-- 物理删除（缓存淘汰用，不走逻辑删除避免死数据堆积） -->
+    <delete id="physicalDeleteById">
+        DELETE FROM wgh_semantic_cache WHERE id = #{id}
+    </delete>
+
+    <!-- 查询未删除的聊天窗口及其知识库 ID 列表（知识库变更时定位需失效的窗口缓存） -->
+    <select id="selectWindowKbMappings" resultType="java.util.Map">
+        SELECT id AS windowId, knowledge_base_ids AS kbIds FROM wgh_chat_window WHERE deleted = 0
+    </select>
+
+</mapper>

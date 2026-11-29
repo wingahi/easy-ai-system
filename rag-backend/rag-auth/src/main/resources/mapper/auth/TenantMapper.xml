@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.wgh.rag.auth.mapper.TenantMapper">
+
+    <!-- 按编码查询（含已逻辑下线的租户）：登录/令牌解析必须能看到已下线租户 -->
+    <select id="selectByCodeIncludeDeleted" resultType="com.wgh.rag.auth.entity.WghTenant">
+        SELECT * FROM wgh_tenant WHERE code = #{code} LIMIT 1
+    </select>
+
+    <!-- 查询全部租户（含已逻辑下线的），用于用户列表展示历史归属名称 -->
+    <select id="selectAllIncludingDeleted" resultType="com.wgh.rag.auth.entity.WghTenant">
+        SELECT * FROM wgh_tenant ORDER BY id ASC
+    </select>
+
+</mapper>

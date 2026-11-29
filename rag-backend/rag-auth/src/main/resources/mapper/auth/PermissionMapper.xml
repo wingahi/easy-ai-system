@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.wgh.rag.auth.mapper.PermissionMapper">
+
+    <!-- 全量权限项（按模块、权限码排序），仅取管理端需要的列 -->
+    <select id="selectAllOrdered" resultType="com.wgh.rag.auth.entity.WghPermission">
+        SELECT id, perm_code, perm_name, resource_type
+        FROM wgh_permission
+        ORDER BY resource_type, perm_code
+    </select>
+
+    <!-- 按权限码批量解析权限项（用于校验"权限码必须来自已知集合"） -->
+    <select id="selectByCodes" resultType="com.wgh.rag.auth.entity.WghPermission">
+        SELECT id, perm_code
+        FROM wgh_permission
+        WHERE perm_code IN
+        <foreach collection="codes" item="code" open="(" separator="," close=")">
+            #{code}
+        </foreach>
+    </select>
+
+</mapper>

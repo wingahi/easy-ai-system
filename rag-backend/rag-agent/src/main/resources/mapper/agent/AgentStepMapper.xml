@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.wgh.rag.agent.mapper.AgentStepMapper">
+
+    <!-- HITL 确认的原子闸门：仅待确认步骤可迁移为 SUCCESS，并写入用户输入 -->
+    <update id="claimHitlPending">
+        UPDATE wgh_agent_step
+        SET status = 'SUCCESS',
+            result_summary = #{resultSummary},
+            update_time = CURRENT_TIMESTAMP
+        WHERE id = #{id}
+          AND status = 'HITL_PENDING'
+          AND deleted = 0
+    </update>
+
+</mapper>

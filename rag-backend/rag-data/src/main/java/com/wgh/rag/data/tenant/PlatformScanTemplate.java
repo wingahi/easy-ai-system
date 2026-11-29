@@ -213,7 +213,7 @@ public class PlatformScanTemplate {
         }
         long millis = Math.max(1L, timeout.toMillis());
         try {
-            jdbc.execute("SET LOCAL statement_timeout = " + millis);
+            jdbc.execute(TenantJdbcSql.statementTimeout(millis));
         } catch (RuntimeException e) {
             log.warn("平台级扫描设置 statement_timeout 失败，按数据库默认执行: {}", e.getMessage());
         }

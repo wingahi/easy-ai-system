@@ -5,12 +5,12 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.wgh.rag.kb.entity.Tag;
 import com.wgh.rag.kb.mapper.KnowledgeBaseMapper;
 import com.wgh.rag.kb.mapper.TagMapper;
+import com.wgh.rag.kb.mapper.TagRelationMapper;
 import com.wgh.rag.common.exception.BusinessException;
 import com.wgh.rag.common.result.PageResult;
 import com.wgh.rag.common.result.ResultCode;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -26,7 +26,7 @@ import java.util.Objects;
 public class TagService {
 
     private final TagMapper tagMapper;
-    private final JdbcTemplate jdbcTemplate;
+    private final TagRelationMapper tagRelationMapper;
     private final KnowledgeBaseMapper knowledgeBaseMapper;
     private final KnowledgeFileService knowledgeFileService;
 
@@ -83,8 +83,8 @@ public class TagService {
         getById(id);
         tagMapper.deleteById(id);
         // 清理关系表
-        jdbcTemplate.update("DELETE FROM wgh_kb_tag_rel WHERE tag_id = ?", id);
-        jdbcTemplate.update("DELETE FROM wgh_file_tag_rel WHERE tag_id = ?", id);
+        tagRelationMapper.deleteKbTagRelByTagId(id);
+        tagRelationMapper.deleteFileTagRelByTagId(id);
     }
 
     /**
@@ -93,14 +93,10 @@ public class TagService {
     @Transactional
     public void setKbTags(Long kbId, List<?> rawTagIds) {
         requireKbExists(kbId);
-        jdbcTemplate.update("DELETE FROM wgh_kb_tag_rel WHERE kb_id = ?", kbId);
+        tagRelationMapper.deleteKbTagRelByKbId(kbId);
         if (rawTagIds == null || rawTagIds.isEmpty()) return;
         List<Long> tagIds = rawTagIds.stream().map(o -> ((Number) o).longValue()).toList();
-        jdbcTemplate.batchUpdate("INSERT INTO wgh_kb_tag_rel(kb_id, tag_id) VALUES(?, ?)",
-                tagIds, tagIds.size(), (ps, tagId) -> {
-                    ps.setLong(1, kbId);
-                    ps.setLong(2, tagId);
-                });
+        tagRelationMapper.insertKbTagRels(kbId, tagIds);
     }
 
     /**
@@ -109,14 +105,10 @@ public class TagService {
     @Transactional
     public void setFileTags(Long fileId, List<?> rawTagIds) {
         requireFileExists(fileId);
-        jdbcTemplate.update("DELETE FROM wgh_file_tag_rel WHERE file_id = ?", fileId);
+        tagRelationMapper.deleteFileTagRelByFileId(fileId);
         if (rawTagIds == null || rawTagIds.isEmpty()) return;
         List<Long> tagIds = rawTagIds.stream().map(o -> ((Number) o).longValue()).toList();
-        jdbcTemplate.batchUpdate("INSERT INTO wgh_file_tag_rel(file_id, tag_id) VALUES(?, ?)",
-                tagIds, tagIds.size(), (ps, tagId) -> {
-                    ps.setLong(1, fileId);
-                    ps.setLong(2, tagId);
-                });
+        tagRelationMapper.insertFileTagRels(fileId, tagIds);
     }
 
     /**
@@ -125,8 +117,7 @@ public class TagService {
     @Transactional(readOnly = true)
     public List<Tag> listKbTags(Long kbId) {
         requireKbExists(kbId);
-        List<Long> ids = jdbcTemplate.queryForList(
-                "SELECT tag_id FROM wgh_kb_tag_rel WHERE kb_id = ?", Long.class, kbId);
+        List<Long> ids = tagRelationMapper.selectTagIdsByKbId(kbId);
         if (ids.isEmpty()) return List.of();
         return tagMapper.selectBatchIds(ids);
     }
@@ -137,8 +128,7 @@ public class TagService {
     @Transactional(readOnly = true)
     public List<Tag> listFileTags(Long fileId) {
         requireFileExists(fileId);
-        List<Long> ids = jdbcTemplate.queryForList(
-                "SELECT tag_id FROM wgh_file_tag_rel WHERE file_id = ?", Long.class, fileId);
+        List<Long> ids = tagRelationMapper.selectTagIdsByFileId(fileId);
         if (ids.isEmpty()) return List.of();
         return tagMapper.selectBatchIds(ids);
     }
@@ -148,8 +138,7 @@ public class TagService {
      */
     @Transactional(readOnly = true)
     public List<Long> filterKbIdsByTag(Long tagId) {
-        return jdbcTemplate.queryForList(
-                "SELECT DISTINCT kb_id FROM wgh_kb_tag_rel WHERE tag_id = ?", Long.class, tagId);
+        return tagRelationMapper.selectKbIdsByTagId(tagId);
     }
 
     /**

@@ -24,7 +24,7 @@ import java.sql.SQLException;
  */
 public class TenantAwareDataSourceTransactionManager extends DataSourceTransactionManager {
 
-    private static final String SET_TENANT_SQL = "SELECT set_config('app.tenant_id', ?, true)";
+    private static final String SET_TENANT_SQL = TenantJdbcSql.SET_TENANT_GUC;
 
     private final boolean gucEnabled;
 

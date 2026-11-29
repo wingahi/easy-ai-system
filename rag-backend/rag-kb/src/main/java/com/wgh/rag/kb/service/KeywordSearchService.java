@@ -6,6 +6,7 @@ import com.wgh.rag.kb.port.KeywordFilter;
 import com.wgh.rag.kb.port.KeywordHit;
 import com.wgh.rag.kb.port.KeywordSearchBackend;
 import com.wgh.rag.kb.port.vector.VectorScoreType;
+import com.wgh.rag.kb.storage.PgVectorJdbcSql;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -84,20 +85,13 @@ public class KeywordSearchService implements KeywordSearchBackend {
 
         ensureTrgmIndex(collection);
 
-        StringBuilder sql = new StringBuilder("SELECT embedding_id, text, metadata, word_similarity(?, text) AS score ")
-                .append("FROM ").append(collection)
-                .append(" WHERE word_similarity(?, text) >= ?");
-        List<Object> params = new ArrayList<>();
-        params.add(query);
-        params.add(query);
-        params.add(WORD_SIMILARITY_THRESHOLD);
-        appendFilter(sql, params, filter);
-        sql.append(" ORDER BY score DESC LIMIT ?");
-        params.add(topN);
+        PgVectorJdbcSql.SqlWithParams sqlWithParams = PgVectorJdbcSql.keywordSearch(
+                collection, query, topN, WORD_SIMILARITY_THRESHOLD, filter);
+        List<Object> params = sqlWithParams.params();
 
         List<KeywordHit> hits = new ArrayList<>();
         try (Connection conn = dataSource.getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql.toString())) {
+             PreparedStatement ps = conn.prepareStatement(sqlWithParams.sql())) {
             for (int i = 0; i < params.size(); i++) {
                 ps.setObject(i + 1, params.get(i));
             }
@@ -120,23 +114,6 @@ public class KeywordSearchService implements KeywordSearchBackend {
     }
 
     /**
-     * 过滤条件翻译为 metadata JSONB 文本谓词（与检索主谓词同一 WHERE，避免先召回后过滤）。
-     */
-    private void appendFilter(StringBuilder sql, List<Object> params, KeywordFilter filter) {
-        if (filter == null) return;
-        if (filter.tenantId() != null) {
-            sql.append(" AND metadata->>'tenantId' = ?");
-            params.add(String.valueOf(filter.tenantId()));
-        }
-        for (Map.Entry<String, Object> entry : filter.equals().entrySet()) {
-            if (entry.getKey() == null || entry.getValue() == null) continue;
-            if (!TABLE_NAME_PATTERN.matcher(entry.getKey().replace("-", "_")).matches()) continue;
-            sql.append(" AND metadata->>'").append(entry.getKey().replace("'", "''")).append("' = ?");
-            params.add(String.valueOf(entry.getValue()));
-        }
-    }
-
-    /**
      * 惰性创建 pg_trgm GIN 索引（幂等；失败不阻断，仅降级关键词路性能）
      */
     private void ensureTrgmIndex(String tableName) {
@@ -144,9 +121,8 @@ public class KeywordSearchService implements KeywordSearchBackend {
         long start = System.nanoTime();
         try (Connection conn = dataSource.getConnection();
              var stmt = conn.createStatement()) {
-            stmt.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm");
-            stmt.execute("CREATE INDEX IF NOT EXISTS " + tableName + TRGM_INDEX_SUFFIX
-                    + " ON " + tableName + " USING GIN (text gin_trgm_ops)");
+            stmt.execute(PgVectorJdbcSql.CREATE_TRGM_EXTENSION);
+            stmt.execute(PgVectorJdbcSql.createTrgmIndex(tableName, TRGM_INDEX_SUFFIX));
             log.info("✓ 已为 {} 创建 pg_trgm GIN 索引", tableName);
             if (metrics != null) {
                 metrics.recordIndexBuild(backendName(), tableName, System.nanoTime() - start);

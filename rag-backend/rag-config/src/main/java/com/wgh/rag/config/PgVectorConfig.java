@@ -43,12 +43,11 @@ public class PgVectorConfig {
 
                 // 1. 尝试 CREATE EXTENSION（如果 skipCreateVectorExtension=true 会被 PGVectorEmbeddingStore 忽略）
                 if (!Boolean.TRUE.equals(p.getSkipCreateVectorExtension())) {
-                    stmt.execute("CREATE EXTENSION IF NOT EXISTS vector");
+                    stmt.execute(PgVectorExtensionSql.CREATE_VECTOR_EXTENSION);
                 }
 
                 // 2. 确认扩展已启用
-                ResultSet rs = stmt.executeQuery(
-                        "SELECT extname FROM pg_extension WHERE extname = 'vector'");
+                ResultSet rs = stmt.executeQuery(PgVectorExtensionSql.SELECT_VECTOR_EXTENSION);
                 if (rs.next()) {
                     log.info("✓ PostgreSQL pgvector 扩展已启用");
                 } else {

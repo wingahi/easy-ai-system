@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.wgh.rag.quota.mapper.QuotaUsageMapper">
+
+    <!-- 累加当期用量（原子 UPDATE，已存在行并发安全） -->
+    <update id="incrementExisting">
+        UPDATE wgh_quota_usage
+        SET chat_count = chat_count + #{chatDelta},
+            token_used = token_used + #{tokenDelta},
+            update_time = CURRENT_TIMESTAMP
+        WHERE username = #{username} AND date_key = #{dateKey}
+    </update>
+
+    <insert id="insertRow">
+        INSERT INTO wgh_quota_usage (username, date_key, chat_count, token_used)
+        VALUES (#{username}, #{dateKey}, #{chatDelta}, #{tokenDelta})
+    </insert>
+
+    <!--
+      带配额上限的条件自增：只有当前用量小于上限（或未设置上限）时才加一。
+      条件与自增在同一条 UPDATE 内完成，返回 0 表示已超限或行不存在。
+    -->
+    <update id="incrementChatWithinLimit">
+        UPDATE wgh_quota_usage
+        SET chat_count = chat_count + 1,
+            update_time = CURRENT_TIMESTAMP
+        WHERE username = #{username}
+          AND date_key = #{dateKey}
+          AND chat_count <![CDATA[<]]> #{chatLimit}
+    </update>
+
+    <!-- 判断当期用量行是否存在（用于区分「已超限」与「首次计数」） -->
+    <select id="countExisting" resultType="int">
+        SELECT COUNT(1) FROM wgh_quota_usage
+        WHERE username = #{username} AND date_key = #{dateKey}
+    </select>
+
+    <!-- 原子退回一次对话计数：仅当 chat_count > 0 时减一，避免退款把计数减成负数 -->
+    <update id="decrementChatAtomically">
+        UPDATE wgh_quota_usage
+        SET chat_count = chat_count - 1,
+            update_time = CURRENT_TIMESTAMP
+        WHERE username = #{username}
+          AND date_key = #{dateKey}
+          AND chat_count > 0
+    </update>
+
+    <!--
+      原子退回一次对话计数（按扣费时的计数纪元精确回退）。
+      仅当当前 usage_epoch 与扣费快照一致时才减一：管理端「重置用量」会自增纪元。
+    -->
+    <update id="decrementChatAtomicallyForEpoch">
+        UPDATE wgh_quota_usage
+        SET chat_count = chat_count - 1,
+            update_time = CURRENT_TIMESTAMP
+        WHERE username = #{username}
+          AND date_key = #{dateKey}
+          AND chat_count > 0
+          AND usage_epoch = #{usageEpoch}
+    </update>
+
+    <!-- 清零某用户当期用量（管理端「重置用量」），并自增计数纪元 -->
+    <update id="resetUsage">
+        UPDATE wgh_quota_usage
+        SET chat_count = 0,
+            token_used = 0,
+            usage_epoch = COALESCE(usage_epoch, 0) + 1,
+            update_time = CURRENT_TIMESTAMP
+        WHERE username = #{username}
+          AND date_key = #{dateKey}
+          AND deleted = 0
+    </update>
+
+</mapper>

@@ -1,0 +1,384 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.wgh.rag.scheduler.mapper.ExecutionJobMapper">
+
+    <!--
+      领取一条到期作业：FOR UPDATE SKIP LOCKED 保证多实例并发领取不重不漏。
+      领取即把状态置为 LEASED、写入租约、尝试次数 +1。
+      方法上的 @InterceptorIgnore(tenantLine=true) 跳过租户拦截器改写：JSqlParser 4.9 会把子查询里的
+      FOR UPDATE SKIP LOCKED 重排到 ORDER BY 之前，PostgreSQL 直接报语法错误。
+    -->
+    <select id="claimNext" resultType="java.lang.Long">
+        UPDATE wgh_execution_job
+        SET status = 'LEASED',
+            lease_owner = #{owner},
+            lease_expire_time = now() + make_interval(secs => #{leaseTtlSeconds}),
+            heartbeat_time = now(),
+            attempt = attempt + 1,
+            version = version + 1,
+            update_time = now()
+        WHERE id = (
+            SELECT id FROM wgh_execution_job
+            WHERE status = 'PENDING'
+              AND lane = #{lane}
+              AND deleted = 0
+              AND scheduled_at <![CDATA[<=]]> now()
+              AND (not_before IS NULL OR not_before <![CDATA[<=]]> now())
+            ORDER BY priority DESC, scheduled_at ASC, id ASC
+            LIMIT 1
+            FOR UPDATE SKIP LOCKED
+        )
+        AND status = 'PENDING'
+        RETURNING id
+    </select>
+
+    <!-- LEASED → RUNNING；返回 0 表示租约已不属于当前持有者 -->
+    <update id="markRunning">
+        UPDATE wgh_execution_job
+        SET status = 'RUNNING',
+            start_time = COALESCE(start_time, now()),
+            heartbeat_time = now(),
+            update_time = now()
+        WHERE id = #{id} AND lease_owner = #{owner} AND status = 'LEASED' AND deleted = 0
+    </update>
+
+    <!-- 续租；返回 0 表示租约已丢失 -->
+    <update id="renewLease">
+        UPDATE wgh_execution_job
+        SET lease_expire_time = now() + make_interval(secs => #{leaseTtlSeconds}),
+            heartbeat_time = now(),
+            update_time = now()
+        WHERE id = #{id} AND lease_owner = #{owner}
+          AND status IN ('LEASED', 'RUNNING') AND deleted = 0
+    </update>
+
+    <!-- 成功终态；返回 0 表示租约已丢失（结果丢弃，不覆盖接管者） -->
+    <update id="complete">
+        UPDATE wgh_execution_job
+        SET status = 'SUCCEEDED',
+            result_json = CAST(#{resultJson,jdbcType=VARCHAR} AS jsonb),
+            lease_owner = NULL,
+            lease_expire_time = NULL,
+            finish_time = now(),
+            version = version + 1,
+            update_time = now()
+        WHERE id = #{id} AND lease_owner = #{owner}
+          AND status IN ('LEASED', 'RUNNING') AND deleted = 0
+    </update>
+
+    <!-- 是否存在已持久化指定 runId 且仍活跃的作业（用于中断扫描排除正常执行中的 run） -->
+    <select id="countActiveByResultRunId" resultType="long">
+        SELECT COUNT(*) FROM wgh_execution_job
+        WHERE deleted = 0
+          AND job_type = #{jobType}
+          AND status IN ('PENDING', 'LEASED', 'RUNNING')
+          AND result_json ->> 'runId' = #{runId}
+    </select>
+
+    <!-- 执行中持久化进度（如 runId）；返回 0 表示租约已丢失 -->
+    <update id="updateResult">
+        UPDATE wgh_execution_job
+        SET result_json = CAST(#{resultJson,jdbcType=VARCHAR} AS jsonb),
+            update_time = now()
+        WHERE id = #{id} AND lease_owner = #{owner}
+          AND status IN ('LEASED', 'RUNNING') AND deleted = 0
+    </update>
+
+    <!-- 失败/死信；返回 0 表示租约已丢失 -->
+    <update id="fail">
+        UPDATE wgh_execution_job
+        SET status = #{status},
+            error_code = #{errorCode,jdbcType=VARCHAR},
+            error_message = #{errorMessage,jdbcType=VARCHAR},
+            not_before = #{notBefore,jdbcType=TIMESTAMP},
+            lease_owner = NULL,
+            lease_expire_time = NULL,
+            finish_time = #{finishTime,jdbcType=TIMESTAMP},
+            version = version + 1,
+            update_time = now()
+        WHERE id = #{id} AND lease_owner = #{owner}
+          AND status IN ('LEASED', 'RUNNING') AND deleted = 0
+    </update>
+
+    <!-- 持有者主动取消（协作取消已生效后落终态）；返回 0 表示租约已丢失 -->
+    <update id="cancelOwned">
+        UPDATE wgh_execution_job
+        SET status = 'CANCELLED',
+            cancel_requested = 1,
+            cancel_reason = #{reason,jdbcType=VARCHAR},
+            error_code = 'CANCELLED',
+            lease_owner = NULL,
+            lease_expire_time = NULL,
+            finish_time = now(),
+            version = version + 1,
+            update_time = now()
+        WHERE id = #{id} AND lease_owner = #{owner}
+          AND status IN ('LEASED', 'RUNNING') AND deleted = 0
+    </update>
+
+    <!-- 注销交互式运行态：物理删除仍在运行且仍由本实例持有的记录 -->
+    <delete id="deleteRunningInteractive">
+        DELETE FROM wgh_execution_job
+        WHERE id = #{id} AND lease_owner = #{owner}
+          AND status IN ('LEASED', 'RUNNING')
+    </delete>
+
+    <!-- 物理清理崩溃残留的终态交互式运行态记录；只作用于 INTERACTIVE 车道 -->
+    <delete id="purgeTerminalInteractiveRuns">
+        DELETE FROM wgh_execution_job
+        WHERE lane = 'INTERACTIVE'
+          AND status IN ('SUCCEEDED', 'FAILED', 'DEAD', 'CANCELLED')
+          AND update_time <![CDATA[<]]> now() - make_interval(secs => #{retentionSeconds})
+    </delete>
+
+    <!-- 排队中取消：PENDING → CANCELLED -->
+    <update id="cancelPending">
+        UPDATE wgh_execution_job
+        SET status = 'CANCELLED',
+            cancel_requested = 1,
+            cancel_reason = #{reason,jdbcType=VARCHAR},
+            error_code = 'CANCELLED',
+            finish_time = now(),
+            version = version + 1,
+            update_time = now()
+        WHERE id = #{id} AND status = 'PENDING' AND deleted = 0
+    </update>
+
+    <!-- 运行中取消：只置标记，由持有者协作退出 -->
+    <update id="requestCancel">
+        UPDATE wgh_execution_job
+        SET cancel_requested = 1,
+            cancel_reason = #{reason,jdbcType=VARCHAR},
+            update_time = now()
+        WHERE id = #{id} AND status IN ('LEASED', 'RUNNING') AND deleted = 0
+    </update>
+
+    <!--
+      单飞锁未抢到或 Redis 不可用：放弃本次领取（回滚 attempt），稍后再试。
+      放回队列时刷新 scheduled_at：排队超时从本次重排起算，避免被 expireQueued 按旧入队时刻立即判成排队超时。
+    -->
+    <update id="releaseClaim">
+        UPDATE wgh_execution_job
+        SET status = 'PENDING',
+            attempt = CASE WHEN attempt > 0 THEN attempt - 1 ELSE 0 END,
+            scheduled_at = now(),
+            lease_owner = NULL,
+            lease_expire_time = NULL,
+            not_before = #{notBefore,jdbcType=TIMESTAMP},
+            version = version + 1,
+            update_time = now()
+        WHERE id = #{id} AND lease_owner = #{owner} AND status = 'LEASED' AND deleted = 0
+    </update>
+
+    <!-- 租约过期回收：未超上限回到 PENDING，超上限置 DEAD(LEASE_LOST) -->
+    <update id="reclaimExpired">
+        UPDATE wgh_execution_job
+        SET status = CASE WHEN attempt >= max_attempts THEN 'DEAD' ELSE 'PENDING' END,
+            error_code = 'LEASE_LOST',
+            error_message = '租约过期，由回收器回收',
+            scheduled_at = CASE WHEN attempt >= max_attempts THEN scheduled_at ELSE now() END,
+            lease_owner = NULL,
+            lease_expire_time = NULL,
+            finish_time = CASE WHEN attempt >= max_attempts THEN now() ELSE NULL END,
+            version = version + 1,
+            update_time = now()
+        WHERE status IN ('LEASED', 'RUNNING')
+          AND lease_expire_time IS NOT NULL
+          AND lease_expire_time <![CDATA[<]]> now()
+          AND deleted = 0
+    </update>
+
+    <!--
+      失联实例提前回收：不等租约自然到期，回收指定实例持有的活跃作业。
+      仍复用与租约过期回收相同的终态口径：未超上限回 PENDING 重试，超上限置 DEAD。
+      旧实例此后的终态/进度写入因 lease_owner 已清空而失败，不会覆盖接管者。
+    -->
+    <update id="reclaimByOwner">
+        UPDATE wgh_execution_job
+        SET status = CASE WHEN attempt >= max_attempts THEN 'DEAD' ELSE 'PENDING' END,
+            error_code = CASE WHEN attempt >= max_attempts THEN 'INSTANCE_LOST' ELSE 'LEASE_LOST' END,
+            error_message = '所属实例失联，提前回收',
+            scheduled_at = CASE WHEN attempt >= max_attempts THEN scheduled_at ELSE now() END,
+            lease_owner = NULL,
+            lease_expire_time = NULL,
+            finish_time = CASE WHEN attempt >= max_attempts THEN now() ELSE NULL END,
+            version = version + 1,
+            update_time = now()
+        WHERE status IN ('LEASED', 'RUNNING')
+          AND lease_owner = #{owner}
+          AND deleted = 0
+    </update>
+
+    <!-- 对账候选：指定类型、最近窗口内更新过的作业（含全部状态，由对账侧判定一致性） -->
+    <select id="selectReconcileCandidates" resultType="com.wgh.rag.scheduler.entity.ExecutionJob">
+        SELECT * FROM wgh_execution_job
+        WHERE deleted = 0
+          AND job_type = #{jobType}
+          AND update_time >= #{since}
+          AND status IN ('PENDING', 'LEASED', 'RUNNING', 'SUCCEEDED', 'FAILED', 'DEAD', 'CANCELLED')
+        ORDER BY id DESC
+        LIMIT #{limit}
+    </select>
+
+    <!--
+      可重试失败 → PENDING。
+      重排时刷新 scheduled_at：排队超时从本次重排起算，否则 expireQueued 会按旧的入队时刻把刚放回队列的作业立即判成排队超时。
+    -->
+    <update id="requeueFailed">
+        UPDATE wgh_execution_job
+        SET status = 'PENDING',
+            scheduled_at = now(),
+            not_before = NULL,
+            lease_owner = NULL,
+            lease_expire_time = NULL,
+            update_time = now()
+        WHERE status = 'FAILED'
+          AND attempt <![CDATA[<]]> max_attempts
+          AND (error_code IS NULL OR error_code <![CDATA[<>]]> 'JOB_QUEUE_TIMEOUT')
+          AND (not_before IS NULL OR not_before <![CDATA[<=]]> now())
+          AND deleted = 0
+    </update>
+
+    <!-- 管理端重试：失败/死信/取消 → PENDING，重置尝试次数与错误信息 -->
+    <update id="retryJob">
+        UPDATE wgh_execution_job
+        SET status = 'PENDING',
+            attempt = 0,
+            scheduled_at = now(),
+            not_before = NULL,
+            lease_owner = NULL,
+            lease_expire_time = NULL,
+            heartbeat_time = NULL,
+            error_code = NULL,
+            error_message = NULL,
+            cancel_requested = 0,
+            cancel_reason = NULL,
+            finish_time = NULL,
+            version = version + 1,
+            update_time = now()
+        WHERE id = #{id} AND deleted = 0
+          AND status IN ('FAILED', 'DEAD', 'CANCELLED')
+    </update>
+
+    <!-- 管理端强制回收：活跃作业（LEASED/RUNNING）回到 PENDING，由调度循环重新领取 -->
+    <update id="reclaimJob">
+        UPDATE wgh_execution_job
+        SET status = 'PENDING',
+            attempt = 0,
+            scheduled_at = now(),
+            not_before = NULL,
+            lease_owner = NULL,
+            lease_expire_time = NULL,
+            heartbeat_time = NULL,
+            error_code = 'MANUAL_RECLAIM',
+            error_message = #{reason,jdbcType=VARCHAR},
+            finish_time = NULL,
+            version = version + 1,
+            update_time = now()
+        WHERE id = #{id} AND deleted = 0
+          AND status IN ('LEASED', 'RUNNING')
+    </update>
+
+    <!-- 排队超时 → FAILED(JOB_QUEUE_TIMEOUT)，不进入重试 -->
+    <update id="expireQueued">
+        UPDATE wgh_execution_job
+        SET status = 'FAILED',
+            error_code = 'JOB_QUEUE_TIMEOUT',
+            error_message = '排队超过上限，未被执行',
+            finish_time = now(),
+            version = version + 1,
+            update_time = now()
+        WHERE status = 'PENDING'
+          AND scheduled_at <![CDATA[<]]> now() - make_interval(secs => #{queueTimeoutSeconds})
+          AND deleted = 0
+    </update>
+
+    <!-- 取消标记轮询 -->
+    <select id="selectCancelRequested" resultType="java.lang.Integer">
+        SELECT cancel_requested FROM wgh_execution_job
+        WHERE id = #{id} AND deleted = 0
+    </select>
+
+    <select id="selectByExecutionId" resultType="com.wgh.rag.scheduler.entity.ExecutionJob">
+        SELECT * FROM wgh_execution_job
+        WHERE execution_id = #{executionId} AND deleted = 0
+        LIMIT 1
+    </select>
+
+    <select id="selectByBizKey" resultType="com.wgh.rag.scheduler.entity.ExecutionJob">
+        SELECT * FROM wgh_execution_job
+        WHERE job_type = #{jobType} AND biz_key = #{bizKey} AND deleted = 0
+        ORDER BY id DESC
+        LIMIT 1
+    </select>
+
+    <select id="countPending" resultType="long">
+        SELECT COUNT(*) FROM wgh_execution_job
+        WHERE lane = #{lane} AND status = 'PENDING' AND deleted = 0
+    </select>
+
+    <select id="countTenantActive" resultType="long">
+        SELECT COUNT(*) FROM wgh_execution_job
+        WHERE tenant_id = #{tenantId} AND lane = #{lane}
+          AND status IN ('LEASED', 'RUNNING') AND deleted = 0
+    </select>
+
+    <!-- 指定租户车道的排队数（租户策略 max_queue 判定） -->
+    <select id="countPendingByTenant" resultType="long">
+        SELECT COUNT(*) FROM wgh_execution_job
+        WHERE tenant_id = #{tenantId} AND lane = #{lane}
+          AND status = 'PENDING' AND deleted = 0
+    </select>
+
+    <!-- ===== 管理端只读聚合（数据来源统一为作业表） ===== -->
+
+    <!-- 按状态分组计数 -->
+    <select id="countGroupByStatus" resultType="java.util.Map">
+        SELECT status, COUNT(*) AS cnt FROM wgh_execution_job
+        WHERE deleted = 0
+        GROUP BY status
+    </select>
+
+    <!-- 按车道分组计数 -->
+    <select id="countGroupByLane" resultType="java.util.Map">
+        SELECT lane, COUNT(*) AS cnt FROM wgh_execution_job
+        WHERE deleted = 0
+        GROUP BY lane
+    </select>
+
+    <!-- 作业总数 -->
+    <select id="countAll" resultType="long">
+        SELECT COUNT(*) FROM wgh_execution_job WHERE deleted = 0
+    </select>
+
+    <!-- 待执行数（仅 PENDING，已领取但未开始计入在途） -->
+    <select id="countPendingAll" resultType="long">
+        SELECT COUNT(*) FROM wgh_execution_job WHERE status = 'PENDING' AND deleted = 0
+    </select>
+
+    <!-- 在途数（LEASED + RUNNING） -->
+    <select id="countInFlight" resultType="long">
+        SELECT COUNT(*) FROM wgh_execution_job
+        WHERE status IN ('LEASED', 'RUNNING') AND deleted = 0
+    </select>
+
+    <!-- 失败数（可重试的 FAILED） -->
+    <select id="countFailedAll" resultType="long">
+        SELECT COUNT(*) FROM wgh_execution_job WHERE status = 'FAILED' AND deleted = 0
+    </select>
+
+    <!-- 死信数 -->
+    <select id="countDeadAll" resultType="long">
+        SELECT COUNT(*) FROM wgh_execution_job WHERE status = 'DEAD' AND deleted = 0
+    </select>
+
+    <!-- 超时或租约过期数：租约已过期未回收，或已落超时/租约丢失错误码 -->
+    <select id="countTimeoutOrLeaseExpired" resultType="long">
+        SELECT COUNT(*) FROM wgh_execution_job
+        WHERE deleted = 0 AND (
+            (status IN ('LEASED', 'RUNNING') AND lease_expire_time IS NOT NULL AND lease_expire_time <![CDATA[<]]> now())
+            OR error_code IN ('LEASE_LOST', 'JOB_QUEUE_TIMEOUT', 'EXECUTION_TIMEOUT')
+        )
+    </select>
+
+</mapper>

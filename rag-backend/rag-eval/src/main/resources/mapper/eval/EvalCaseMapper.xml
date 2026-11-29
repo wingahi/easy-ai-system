@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.wgh.rag.eval.mapper.EvalCaseMapper">
+
+    <!-- 读取某版本的全部用例快照（版本内不可变，故不带排序以外的过滤条件） -->
+    <select id="selectByVersion" resultType="com.wgh.rag.eval.entity.EvalCase">
+        SELECT * FROM wgh_eval_case
+        WHERE dataset_id = #{datasetId} AND dataset_version = #{version} AND deleted = 0
+        ORDER BY id
+    </select>
+
+    <!-- 数据集已有版本号（升序），用于版本下拉与对比 -->
+    <select id="selectVersions" resultType="java.lang.Integer">
+        SELECT DISTINCT dataset_version FROM wgh_eval_case
+        WHERE dataset_id = #{datasetId} AND deleted = 0
+        ORDER BY dataset_version
+    </select>
+
+</mapper>

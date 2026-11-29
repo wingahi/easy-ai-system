@@ -68,7 +68,7 @@ public class DatabaseRoleTemplate {
     private void switchRole(String role) {
         Connection connection = DataSourceUtils.getConnection(dataSource);
         try (Statement statement = connection.createStatement()) {
-            statement.execute("SET LOCAL ROLE " + role);
+            statement.execute(TenantJdbcSql.setLocalRole(role));
         } catch (SQLException e) {
             throw new IllegalStateException("切换数据库角色失败: " + role, e);
         }

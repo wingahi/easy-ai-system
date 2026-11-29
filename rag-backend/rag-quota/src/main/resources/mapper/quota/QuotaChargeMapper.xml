@@ -1,0 +1,164 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.wgh.rag.quota.mapper.QuotaChargeMapper">
+
+    <select id="selectByChargeId" resultType="com.wgh.rag.quota.entity.QuotaChargeEntity">
+        SELECT * FROM wgh_quota_charge
+        WHERE charge_id = #{chargeId} AND deleted = 0
+    </select>
+
+    <!-- 按任务标识取最近一条流水（HITL 续跑按「运行」维度复用一个轮次） -->
+    <select id="selectLatestByTaskId" resultType="com.wgh.rag.quota.entity.QuotaChargeEntity">
+        SELECT * FROM wgh_quota_charge
+        WHERE task_id = #{taskId} AND deleted = 0
+        ORDER BY create_time DESC, id DESC
+        LIMIT 1
+    </select>
+
+    <!-- 取某个会话在指定时刻之前最近的一条流水（用于识别「本轮对话是否已结算」） -->
+    <select id="selectLatestBySessionBefore" resultType="com.wgh.rag.quota.entity.QuotaChargeEntity">
+        SELECT * FROM wgh_quota_charge
+        WHERE session_id = #{sessionId}
+          AND create_time <![CDATA[<=]]> #{before}
+          AND deleted = 0
+        ORDER BY create_time DESC, id DESC
+        LIMIT 1
+    </select>
+
+    <!--
+      执行已开始且已产出，扣费生效：仅允许从 CHARGED 迁移。
+      同一条 UPDATE 同时写入 output_at（首次产出时间），使「已产出」在崩溃后仍可见。
+    -->
+    <update id="markSettled">
+        UPDATE wgh_quota_charge
+        SET status = 'SETTLED',
+            output_at = COALESCE(output_at, CURRENT_TIMESTAMP),
+            update_time = CURRENT_TIMESTAMP
+        WHERE charge_id = #{chargeId}
+          AND status = 'CHARGED'
+          AND deleted = 0
+    </update>
+
+    <!-- 流水置已退：仅允许从 CHARGED / REFUND_FAILED 迁移；必须与计数条件减一在同一事务内执行 -->
+    <update id="markRefunded">
+        UPDATE wgh_quota_charge
+        SET status = 'REFUNDED',
+            next_retry_at = NULL,
+            last_error = NULL,
+            finish_time = CURRENT_TIMESTAMP,
+            update_time = CURRENT_TIMESTAMP
+        WHERE charge_id = #{chargeId}
+          AND status IN ('CHARGED', 'REFUND_FAILED')
+          AND output_at IS NULL
+          AND deleted = 0
+    </update>
+
+    <!-- 人工退款：允许从 CHARGED / REFUND_FAILED / DEAD 迁移（DEAD 只允许人工触发） -->
+    <update id="markRefundedManually">
+        UPDATE wgh_quota_charge
+        SET status = 'REFUNDED',
+            next_retry_at = NULL,
+            last_error = NULL,
+            finish_time = CURRENT_TIMESTAMP,
+            update_time = CURRENT_TIMESTAMP
+        WHERE charge_id = #{chargeId}
+          AND status IN ('CHARGED', 'REFUND_FAILED', 'DEAD')
+          AND deleted = 0
+    </update>
+
+    <!-- 人工核销：确认该笔扣费有效，置 SETTLED 并结束补偿流程（不改变计数） -->
+    <update id="markWrittenOff">
+        UPDATE wgh_quota_charge
+        SET status = 'SETTLED',
+            next_retry_at = NULL,
+            last_error = #{note},
+            finish_time = COALESCE(finish_time, CURRENT_TIMESTAMP),
+            update_time = CURRENT_TIMESTAMP
+        WHERE charge_id = #{chargeId}
+          AND status IN ('CHARGED', 'REFUND_FAILED', 'DEAD')
+          AND deleted = 0
+    </update>
+
+    <!-- 退款失败：置 REFUND_FAILED 并累计重试次数 -->
+    <update id="markRefundFailed">
+        UPDATE wgh_quota_charge
+        SET status = 'REFUND_FAILED',
+            retry_count = retry_count + 1,
+            next_retry_at = #{nextRetryAt},
+            last_error = #{lastError},
+            update_time = CURRENT_TIMESTAMP
+        WHERE charge_id = #{chargeId}
+          AND status IN ('CHARGED', 'REFUND_FAILED')
+          AND deleted = 0
+    </update>
+
+    <!-- 补偿次数耗尽：置 DEAD 等人工处理 -->
+    <update id="markDead">
+        UPDATE wgh_quota_charge
+        SET status = 'DEAD',
+            retry_count = retry_count + 1,
+            next_retry_at = NULL,
+            last_error = #{lastError},
+            finish_time = CURRENT_TIMESTAMP,
+            update_time = CURRENT_TIMESTAMP
+        WHERE charge_id = #{chargeId}
+          AND status IN ('CHARGED', 'REFUND_FAILED')
+          AND deleted = 0
+    </update>
+
+    <!-- 回填会话关联（会话在扣费之后创建） -->
+    <update id="attachSession">
+        UPDATE wgh_quota_charge
+        SET session_id = #{sessionId},
+            update_time = CURRENT_TIMESTAMP
+        WHERE charge_id = #{chargeId}
+          AND deleted = 0
+    </update>
+
+    <!-- 管理端分页查询退款异常流水（退款失败 / 人工处理） -->
+    <select id="selectRefundIssues" resultType="com.wgh.rag.quota.entity.QuotaChargeEntity">
+        SELECT * FROM wgh_quota_charge
+        WHERE deleted = 0
+          AND status IN ('REFUND_FAILED', 'DEAD')
+        <if test="status != null and status != ''">
+            AND status = #{status}
+        </if>
+        <if test="username != null and username != ''">
+            AND username = #{username}
+        </if>
+        ORDER BY update_time DESC, id DESC
+        LIMIT #{limit} OFFSET #{offset}
+    </select>
+
+    <!-- 管理端退款异常流水总数 -->
+    <select id="countRefundIssues" resultType="long">
+        SELECT COUNT(*) FROM wgh_quota_charge
+        WHERE deleted = 0
+          AND status IN ('REFUND_FAILED', 'DEAD')
+        <if test="status != null and status != ''">
+            AND status = #{status}
+        </if>
+        <if test="username != null and username != ''">
+            AND username = #{username}
+        </if>
+    </select>
+
+    <!--
+      扫描待补偿流水：
+      1) 已扣未决：CHARGED 且超过保护期；
+      2) 退款失败：REFUND_FAILED 且已到退避时间。
+    -->
+    <select id="selectDueRefunds" resultType="com.wgh.rag.quota.entity.QuotaChargeEntity">
+        SELECT * FROM wgh_quota_charge
+        WHERE deleted = 0
+          AND (
+               (status = 'CHARGED' AND output_at IS NULL AND create_time <![CDATA[<=]]> #{protectionCutoff})
+               OR (status = 'REFUND_FAILED' AND output_at IS NULL
+                   AND create_time <![CDATA[<=]]> #{protectionCutoff}
+                   AND (next_retry_at IS NULL OR next_retry_at <![CDATA[<=]]> #{now}))
+          )
+        ORDER BY create_time ASC
+        LIMIT #{limit}
+    </select>
+
+</mapper>

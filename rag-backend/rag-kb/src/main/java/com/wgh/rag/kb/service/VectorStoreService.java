@@ -11,6 +11,7 @@ import com.wgh.rag.kb.port.vector.VectorMatch;
 import com.wgh.rag.kb.port.vector.VectorRange;
 import com.wgh.rag.kb.port.vector.VectorRecord;
 import com.wgh.rag.kb.port.vector.VectorScoreType;
+import com.wgh.rag.kb.storage.PgVectorJdbcSql;
 import com.wgh.rag.llm.factory.ModelCacheManager;
 import dev.langchain4j.data.document.Metadata;
 import dev.langchain4j.data.embedding.Embedding;
@@ -131,7 +132,7 @@ public class VectorStoreService implements VectorStoreBackend {
         if (!validTable(tableName)) return;
         try (var conn = dataSource.getConnection();
              var stmt = conn.createStatement()) {
-            stmt.execute("DROP TABLE IF EXISTS " + tableName);
+            stmt.execute(PgVectorJdbcSql.dropTable(tableName));
             recallStoredHandle(tableName);
             log.info("✓ 向量表 {} 已删除", tableName);
         } catch (Exception e) {
@@ -150,8 +151,7 @@ public class VectorStoreService implements VectorStoreBackend {
             return;
         }
         try (var conn = dataSource.getConnection();
-             var ps = conn.prepareStatement(
-                     "DELETE FROM " + tableName + " WHERE metadata->>'fileId' = ?")) {
+             var ps = conn.prepareStatement(PgVectorJdbcSql.deleteByFileId(tableName))) {
             ps.setString(1, String.valueOf(fileId));
             int n = ps.executeUpdate();
             log.info("✓ 清理 {} 中 fileId={} 的旧向量 {} 条", tableName, fileId, n);
@@ -171,8 +171,7 @@ public class VectorStoreService implements VectorStoreBackend {
             return;
         }
         try (var conn = dataSource.getConnection();
-             var ps = conn.prepareStatement(
-                     "DELETE FROM " + tableName + " WHERE embedding_id = ?::uuid")) {
+             var ps = conn.prepareStatement(PgVectorJdbcSql.deleteByEmbeddingId(tableName))) {
             for (String id : embeddingIds) {
                 ps.setString(1, id);
                 ps.addBatch();
@@ -200,9 +199,7 @@ public class VectorStoreService implements VectorStoreBackend {
         Set<String> hashes = new HashSet<>();
         try (var conn = dataSource.getConnection();
              var stmt = conn.createStatement();
-             var rs = stmt.executeQuery(
-                     "SELECT DISTINCT metadata->>'contentHash' AS h FROM " + tableName
-                             + " WHERE metadata ? 'contentHash'")) {
+             var rs = stmt.executeQuery(PgVectorJdbcSql.selectContentHashes(tableName))) {
             while (rs.next()) {
                 String hash = rs.getString(1);
                 if (hash != null && !hash.isBlank()) {
@@ -226,7 +223,7 @@ public class VectorStoreService implements VectorStoreBackend {
 
         try (var conn = dataSource.getConnection();
              var stmt = conn.createStatement();
-             var rs = stmt.executeQuery("SELECT count(*) FROM " + tableName)) {
+             var rs = stmt.executeQuery(PgVectorJdbcSql.countVectors(tableName))) {
             return rs.next() ? rs.getInt(1) : 0;
         } catch (Exception e) {
             log.warn("统计向量表 {} 行数失败，按 0 计: {}", tableName, e.getMessage());
@@ -312,9 +309,7 @@ public class VectorStoreService implements VectorStoreBackend {
         if (!validTable(collection) || batchSize <= 0 || !tableExists(collection)) {
             return ScanPage.empty();
         }
-        String sql = "SELECT embedding_id, text, metadata FROM " + collection
-                + (cursor != null && !cursor.isBlank() ? " WHERE embedding_id > ?::uuid" : "")
-                + " ORDER BY embedding_id LIMIT ?";
+        String sql = PgVectorJdbcSql.scan(collection, cursor != null && !cursor.isBlank());
         List<VectorRecord> records = new ArrayList<>();
         try (var conn = dataSource.getConnection();
              var ps = conn.prepareStatement(sql)) {
@@ -349,8 +344,7 @@ public class VectorStoreService implements VectorStoreBackend {
         Integer dimension = null;
         try (var conn = dataSource.getConnection();
              var stmt = conn.createStatement();
-             var rs = stmt.executeQuery(
-                     "SELECT vector_dims(embedding) FROM " + collection + " LIMIT 1")) {
+             var rs = stmt.executeQuery(PgVectorJdbcSql.selectVectorDimensions(collection))) {
             if (rs.next()) {
                 dimension = rs.getInt(1);
             }
@@ -397,9 +391,7 @@ public class VectorStoreService implements VectorStoreBackend {
     private Integer dimensionOf(String collection, int fallback) {
         try (var conn = dataSource.getConnection();
              var stmt = conn.createStatement();
-             var rs = stmt.executeQuery(
-                     "SELECT atttypmod FROM pg_attribute WHERE attrelid = to_regclass('" + collection
-                             + "') AND attname = 'embedding'")) {
+             var rs = stmt.executeQuery(PgVectorJdbcSql.selectEmbeddingAttTypmod(collection))) {
             // pgvector 维度编码在 atttypmod 中；取不到时退回查询向量维度
             if (rs.next() && rs.getInt(1) > 4) {
                 return rs.getInt(1) - 4;
@@ -459,10 +451,7 @@ public class VectorStoreService implements VectorStoreBackend {
 
         int m = pgProps.getHnswM() != null ? pgProps.getHnswM() : 16;
         int efConstruction = pgProps.getHnswEfConstruction() != null ? pgProps.getHnswEfConstruction() : 64;
-        String sql = "CREATE INDEX IF NOT EXISTS " + hnswIndexName(tableName)
-                + " ON " + tableName
-                + " USING hnsw (embedding vector_cosine_ops)"
-                + " WITH (m = " + m + ", ef_construction = " + efConstruction + ")";
+        String sql = PgVectorJdbcSql.createHnswIndex(tableName, m, efConstruction);
         long start = System.nanoTime();
         try (var conn = dataSource.getConnection();
              var stmt = conn.createStatement()) {
@@ -478,11 +467,6 @@ public class VectorStoreService implements VectorStoreBackend {
         }
     }
 
-    /** 索引名保持 <=63 字节（PostgreSQL 标识符上限），与 schema.sql 补建脚本保持一致 */
-    static String hnswIndexName(String tableName) {
-        return tableName + "_hnsw_idx";
-    }
-
     private boolean validTable(String tableName) {
         if (tableName == null || !TABLE_NAME_PATTERN.matcher(tableName).matches()) {
             log.warn("非法向量表名，拒绝操作: {}", tableName);
@@ -494,9 +478,7 @@ public class VectorStoreService implements VectorStoreBackend {
     private boolean tableExists(String tableName) {
         try (var conn = dataSource.getConnection();
              var check = conn.createStatement();
-             var rs = check.executeQuery(
-                     "SELECT 1 FROM information_schema.tables WHERE table_schema='public' AND table_name='"
-                             + tableName + "'")) {
+             var rs = check.executeQuery(PgVectorJdbcSql.tableExists(tableName))) {
             return rs.next();
         } catch (Exception e) {
             log.warn("检查向量表 {} 失败: {}", tableName, e.getMessage());

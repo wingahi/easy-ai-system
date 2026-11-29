@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.wgh.rag.chat.mapper.ChatMessageMapper">
+
+    <!-- 成本统计：按天 + 模型聚合助手消息（token 与成本，cost 为 NULL 的按 0 计） -->
+    <select id="costStatsByDayAndModel" resultType="java.util.Map">
+        SELECT to_char(create_time, 'YYYY-MM-DD') AS "date",
+               COALESCE(model_name, 'unknown') AS "modelName",
+               COUNT(*) AS "messages",
+               COALESCE(SUM(token_count), 0) AS "tokens",
+               COALESCE(SUM(cost), 0) AS "cost"
+        FROM wgh_chat_message
+        WHERE role = 'ASSISTANT' AND deleted = 0
+          AND create_time >= CAST(#{from} AS DATE)
+          AND create_time <![CDATA[<]]> CAST(#{to} AS DATE) + INTERVAL '1 day'
+        GROUP BY 1, 2
+        ORDER BY 1, 2
+    </select>
+
+    <!-- 窗口反馈计数（按 feedback 值统计助手消息） -->
+    <select id="countFeedbackByWindow" resultType="long">
+        SELECT COUNT(*) FROM wgh_chat_message m
+        JOIN wgh_chat_session s ON m.session_id = s.id
+        WHERE s.chat_window_id = #{windowId} AND m.deleted = 0 AND m.feedback = #{feedback}
+    </select>
+
+    <!-- 差评分页：助手消息 + 所属窗口 + 触发该回复的用户问题 -->
+    <select id="dislikePage" resultType="java.util.Map">
+        SELECT m.id AS "id", m.session_id AS "sessionId", s.chat_window_id AS "windowId",
+               w.name AS "windowName", m.content AS "answer", m.feedback_comment AS "feedbackComment",
+               m.create_time AS "createTime",
+               (SELECT um.content FROM wgh_chat_message um
+                WHERE um.session_id = m.session_id AND um.role = 'USER' AND um.deleted = 0
+                  AND um.create_time <![CDATA[<=]]> m.create_time
+                ORDER BY um.create_time DESC LIMIT 1) AS "userQuery"
+        FROM wgh_chat_message m
+        JOIN wgh_chat_session s ON m.session_id = s.id
+        JOIN wgh_chat_window w ON s.chat_window_id = w.id
+        WHERE m.feedback = -1 AND m.deleted = 0
+        ORDER BY m.create_time DESC
+        LIMIT #{size} OFFSET #{offset}
+    </select>
+
+    <select id="dislikeCount" resultType="long">
+        SELECT COUNT(*) FROM wgh_chat_message WHERE feedback = -1 AND deleted = 0
+    </select>
+
+</mapper>

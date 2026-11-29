@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.wgh.rag.auth.mapper.RoleMapper">
+
+    <!-- 使用显式列名，避免依赖不同环境可能缺失的基础审计列（create_by/update_by） -->
+    <select id="selectAllActive" resultType="com.wgh.rag.auth.entity.WghRole">
+        SELECT id, role_code, role_name, description
+        FROM wgh_role
+        WHERE deleted = 0
+        ORDER BY id
+    </select>
+
+    <select id="selectActiveByCode" resultType="com.wgh.rag.auth.entity.WghRole">
+        SELECT id, role_code, role_name, description
+        FROM wgh_role
+        WHERE role_code = #{roleCode} AND deleted = 0
+        LIMIT 1
+    </select>
+
+    <insert id="insertRole" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO wgh_role(role_code, role_name, description)
+        VALUES(#{roleCode}, #{roleName}, #{description})
+    </insert>
+
+    <update id="updateRoleInfo">
+        UPDATE wgh_role
+        SET role_name = #{roleName},
+            description = #{description}
+        WHERE id = #{id} AND deleted = 0
+    </update>
+
+    <delete id="deleteRoleById">
+        DELETE FROM wgh_role WHERE id = #{id}
+    </delete>
+
+</mapper>

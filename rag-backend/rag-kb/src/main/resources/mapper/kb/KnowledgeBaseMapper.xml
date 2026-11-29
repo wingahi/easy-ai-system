@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.wgh.rag.kb.mapper.KnowledgeBaseMapper">
+
+    <!-- 平台级向量表数量：走 SECURITY DEFINER 计数函数，跨租户只返回 count -->
+    <select id="selectVectorTableCountCrossTenant" resultType="java.lang.Long">
+        SELECT public.wgh_kb_vector_table_count()
+    </select>
+
+</mapper>

@@ -277,6 +277,7 @@ public class MultiAgentController {
     @PostMapping("/crews")
     @RequiresPermission(AuthConstants.PERM_AGENT_MANAGE)
     @Audit(action = "MULTI_AGENT_CREW_CREATE", resourceType = "MULTI_AGENT_CREW")
+    @Transactional(rollbackFor = Exception.class)
     public Result<MultiAgentCrew> createCrew(@RequestBody MultiAgentCrew crew) {
         crew.setStatus(crew.getStatus() != null ? crew.getStatus() : 1);
         crewMapper.insert(crew);
@@ -286,6 +287,7 @@ public class MultiAgentController {
     @PutMapping("/crews/{id}")
     @RequiresPermission(AuthConstants.PERM_AGENT_MANAGE)
     @Audit(action = "MULTI_AGENT_CREW_UPDATE", resourceType = "MULTI_AGENT_CREW")
+    @Transactional(rollbackFor = Exception.class)
     public Result<MultiAgentCrew> updateCrew(@PathVariable Long id, @RequestBody MultiAgentCrew crew) {
         crew.setId(id);
         crewMapper.updateById(crew);
@@ -295,6 +297,7 @@ public class MultiAgentController {
     @DeleteMapping("/crews/{id}")
     @RequiresPermission(AuthConstants.PERM_AGENT_MANAGE)
     @Audit(action = "MULTI_AGENT_CREW_DELETE", resourceType = "MULTI_AGENT_CREW")
+    @Transactional(rollbackFor = Exception.class)
     public Result<Void> deleteCrew(@PathVariable Long id) {
         crewMapper.deleteById(id);
         return Result.success(null);

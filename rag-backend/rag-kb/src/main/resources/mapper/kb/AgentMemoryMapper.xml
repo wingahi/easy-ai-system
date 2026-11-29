@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.wgh.rag.kb.mapper.AgentMemoryMapper">
+
+    <!-- 物理删除（TTL / 容量淘汰用，避免逻辑删除行无限堆积） -->
+    <delete id="physicalDeleteById">
+        DELETE FROM wgh_agent_memory WHERE id = #{id}
+    </delete>
+
+    <!-- 列出存在记忆的作用域（容量清理按作用域统计条数） -->
+    <select id="selectScopeGroups" resultType="java.util.Map">
+        SELECT scope_type AS scopeType, scope_id AS scopeId
+        FROM wgh_agent_memory
+        WHERE deleted = 0
+        GROUP BY scope_type, scope_id
+        LIMIT #{limit}
+    </select>
+
+    <!-- Postgres 事务级咨询锁（跨实例单飞，随事务提交自动释放，避免连接归还后锁泄漏） -->
+    <select id="tryAdvisoryXactLock" resultType="java.lang.Boolean">
+        SELECT pg_try_advisory_xact_lock(#{key})
+    </select>
+
+</mapper>

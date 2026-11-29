@@ -22,8 +22,8 @@ import java.sql.SQLException;
 @RequiredArgsConstructor
 public class StorageMaintenanceLock {
 
-    private static final String SQL_TRY_LOCK = "SELECT pg_try_advisory_lock(?)";
-    private static final String SQL_UNLOCK = "SELECT pg_advisory_unlock(?)";
+    private static final String SQL_TRY_LOCK = PgVectorJdbcSql.TRY_ADVISORY_LOCK;
+    private static final String SQL_UNLOCK = PgVectorJdbcSql.ADVISORY_UNLOCK;
 
     private final DataSource dataSource;
 

@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.wgh.rag.scheduler.mapper.TenantSchedulePolicyMapper">
+
+    <!-- 全量策略（策略缓存刷新使用，按租户与车道排序便于稳定快照） -->
+    <select id="selectAllPolicies" resultType="com.wgh.rag.scheduler.entity.TenantSchedulePolicy">
+        SELECT * FROM wgh_tenant_schedule_policy
+        WHERE deleted = 0
+        ORDER BY tenant_id, lane
+    </select>
+
+    <!-- 单租户全部车道策略 -->
+    <select id="selectByTenant" resultType="com.wgh.rag.scheduler.entity.TenantSchedulePolicy">
+        SELECT * FROM wgh_tenant_schedule_policy
+        WHERE tenant_id = #{tenantId} AND deleted = 0
+        ORDER BY lane
+    </select>
+
+    <!-- 乐观锁更新；返回 0 表示版本冲突 -->
+    <update id="updateWithVersion">
+        UPDATE wgh_tenant_schedule_policy
+        SET enabled = #{policy.enabled},
+            max_concurrent = #{policy.maxConcurrent},
+            max_queue = #{policy.maxQueue},
+            weight = #{policy.weight},
+            priority_boost = #{policy.priorityBoost},
+            reject_policy = #{policy.rejectPolicy},
+            queue_timeout_seconds = #{policy.queueTimeoutSeconds},
+            daily_job_limit = #{policy.dailyJobLimit},
+            rate_per_minute = #{policy.ratePerMinute},
+            time_window_json = CAST(#{policy.timeWindowJson,jdbcType=VARCHAR} AS jsonb),
+            remark = #{policy.remark,jdbcType=VARCHAR},
+            version = version + 1,
+            update_time = now()
+        WHERE id = #{policy.id} AND version = #{expectedVersion} AND deleted = 0
+    </update>
+
+</mapper>

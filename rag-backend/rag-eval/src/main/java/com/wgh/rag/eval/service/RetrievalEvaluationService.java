@@ -14,6 +14,7 @@ import com.wgh.rag.kb.service.RagRetrieveService;
 import com.wgh.rag.kb.service.RetrievalOptions;
 import com.wgh.rag.kb.service.RetrievalQuality;
 import com.wgh.rag.kb.service.RetrieveResult;
+import com.wgh.rag.kb.storage.PgVectorJdbcSql;
 import dev.langchain4j.data.segment.TextSegment;
 import dev.langchain4j.store.embedding.EmbeddingMatch;
 import lombok.RequiredArgsConstructor;
@@ -280,19 +281,18 @@ public class RetrievalEvaluationService {
         int p = Math.max(1, page);
         int s = Math.min(MAX_PAGE_SIZE, Math.max(1, size));
         boolean byFile = fileId != null;
-        String where = byFile ? " WHERE metadata->>'fileId' = ?" : "";
 
         try (Connection conn = dataSource.getConnection()) {
             long total;
-            try (PreparedStatement ps = conn.prepareStatement("SELECT count(*) FROM " + tableName + where)) {
+            try (PreparedStatement ps = conn.prepareStatement(
+                    PgVectorJdbcSql.countChunks(tableName, byFile))) {
                 if (byFile) ps.setString(1, String.valueOf(fileId));
                 try (ResultSet rs = ps.executeQuery()) {
                     total = rs.next() ? rs.getLong(1) : 0L;
                 }
             }
 
-            String sql = "SELECT embedding_id, text, metadata FROM " + tableName + where
-                    + " ORDER BY (metadata->>'chunkIndex')::int LIMIT ? OFFSET ?";
+            String sql = PgVectorJdbcSql.selectChunkPage(tableName, byFile);
             List<Map<String, Object>> chunks = new ArrayList<>();
             try (PreparedStatement ps = conn.prepareStatement(sql)) {
                 int idx = 1;

@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.wgh.rag.kb.mapper.TagRelationMapper">
+
+    <delete id="deleteKbTagRelByTagId">
+        DELETE FROM wgh_kb_tag_rel WHERE tag_id = #{tagId}
+    </delete>
+
+    <delete id="deleteFileTagRelByTagId">
+        DELETE FROM wgh_file_tag_rel WHERE tag_id = #{tagId}
+    </delete>
+
+    <delete id="deleteKbTagRelByKbId">
+        DELETE FROM wgh_kb_tag_rel WHERE kb_id = #{kbId}
+    </delete>
+
+    <delete id="deleteFileTagRelByFileId">
+        DELETE FROM wgh_file_tag_rel WHERE file_id = #{fileId}
+    </delete>
+
+    <insert id="insertKbTagRels">
+        INSERT INTO wgh_kb_tag_rel(kb_id, tag_id) VALUES
+        <foreach collection="tagIds" item="tagId" separator=",">
+            (#{kbId}, #{tagId})
+        </foreach>
+    </insert>
+
+    <insert id="insertFileTagRels">
+        INSERT INTO wgh_file_tag_rel(file_id, tag_id) VALUES
+        <foreach collection="tagIds" item="tagId" separator=",">
+            (#{fileId}, #{tagId})
+        </foreach>
+    </insert>
+
+    <select id="selectTagIdsByKbId" resultType="java.lang.Long">
+        SELECT tag_id FROM wgh_kb_tag_rel WHERE kb_id = #{kbId}
+    </select>
+
+    <select id="selectTagIdsByFileId" resultType="java.lang.Long">
+        SELECT tag_id FROM wgh_file_tag_rel WHERE file_id = #{fileId}
+    </select>
+
+    <select id="selectKbIdsByTagId" resultType="java.lang.Long">
+        SELECT DISTINCT kb_id FROM wgh_kb_tag_rel WHERE tag_id = #{tagId}
+    </select>
+
+</mapper>

@@ -1,5 +1,7 @@
 package com.wgh.rag.quota.service;
 
+import com.wgh.rag.common.security.TenantContext;
+import com.wgh.rag.quota.jdbc.QuotaJdbcSql;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataAccessResourceFailureException;
@@ -28,8 +30,8 @@ import java.sql.Savepoint;
 @RequiredArgsConstructor
 public class QuotaUsageRowInserter {
 
-    private static final String INSERT_SQL =
-            "INSERT INTO wgh_quota_usage (username, date_key, chat_count, token_used) VALUES (?, ?, 0, 0)";
+    /** 首行插入 SQL 集中在 {@link QuotaJdbcSql}（裸 JDBC，须与调用方同事务连接 + SAVEPOINT） */
+    private static final String INSERT_SQL = QuotaJdbcSql.INSERT_USAGE_ROW_IF_ABSENT;
 
     private final DataSource dataSource;
 
@@ -42,8 +44,9 @@ public class QuotaUsageRowInserter {
         try {
             savepoint = connection.setSavepoint();
             try (PreparedStatement statement = connection.prepareStatement(INSERT_SQL)) {
-                statement.setString(1, username);
-                statement.setString(2, dateKey);
+                statement.setString(1, TenantContext.tenantIdOrDefault());
+                statement.setString(2, username);
+                statement.setString(3, dateKey);
                 statement.executeUpdate();
             }
             connection.releaseSavepoint(savepoint);

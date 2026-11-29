@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.wgh.rag.workflow.mapper.WorkflowRunMapper">
+
+    <!-- HITL 确认的原子闸门：仅 PAUSED 可推进为 RUNNING -->
+    <update id="claimPausedForResume">
+        UPDATE wgh_workflow_run
+        SET status = 'RUNNING',
+            context_json = #{contextJson},
+            update_time = CURRENT_TIMESTAMP
+        WHERE id = #{runId}
+          AND status = 'PAUSED'
+          AND deleted = 0
+    </update>
+
+</mapper>

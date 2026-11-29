@@ -1,6 +1,7 @@
 package com.wgh.rag.kb.service;
 
 import com.wgh.rag.kb.port.KeywordIndexMaintenance;
+import com.wgh.rag.kb.storage.PgVectorJdbcSql;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -38,7 +39,7 @@ public class PgTrgmKeywordIndexMaintenance implements KeywordIndexMaintenance {
         if (!validTable(collection)) return;
         try (Connection conn = dataSource.getConnection();
              var stmt = conn.createStatement()) {
-            stmt.execute("DROP INDEX IF EXISTS " + collection + KeywordSearchService.TRGM_INDEX_SUFFIX);
+            stmt.execute(PgVectorJdbcSql.dropTrgmIndex(collection, KeywordSearchService.TRGM_INDEX_SUFFIX));
             log.info("✓ 已删除 {} 的 pg_trgm 索引", collection);
         } catch (Exception e) {
             log.warn("删除 pg_trgm 索引失败 table={}: {}", collection, e.getMessage());
@@ -50,9 +51,8 @@ public class PgTrgmKeywordIndexMaintenance implements KeywordIndexMaintenance {
         if (!validTable(collection)) return;
         try (Connection conn = dataSource.getConnection();
              var stmt = conn.createStatement()) {
-            stmt.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm");
-            stmt.execute("CREATE INDEX IF NOT EXISTS " + collection + KeywordSearchService.TRGM_INDEX_SUFFIX
-                    + " ON " + collection + " USING GIN (text gin_trgm_ops)");
+            stmt.execute(PgVectorJdbcSql.CREATE_TRGM_EXTENSION);
+            stmt.execute(PgVectorJdbcSql.createTrgmIndex(collection, KeywordSearchService.TRGM_INDEX_SUFFIX));
         } catch (Exception e) {
             log.warn("预建 pg_trgm 索引失败 table={}: {}", collection, e.getMessage());
         }
