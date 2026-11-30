@@ -14,8 +14,8 @@
       </div>
       <div style="display:flex;gap:8px">
         <el-button :icon="Connection" @click="openMultiAgent">多 Agent 协作</el-button>
-        <el-button v-if="window?.shareToken" :icon="Link" @click="copyShareLink">复制分享链接</el-button>
-        <el-button v-if="window?.shareToken" :icon="User" @click="openLoginShare">登录态分享</el-button>
+        <el-button v-if="window?.shareEnabled" :icon="Link" @click="copyShareLink">复制分享链接</el-button>
+        <el-button v-if="window?.shareEnabled" :icon="User" @click="openLoginShare">登录态分享</el-button>
       </div>
     </div>
 
@@ -279,7 +279,7 @@ import { windowGet, streamChatApi, windowMessages, windowSessions, windowCreateS
   agentGetPlanState, agentCancelPlan, agentRetryStep, agentSkipStep, agentGetPlanBySession,
   chatWorkflowState, streamChatWorkflowHitl, chatWorkflowCancel,
   submitMessageFeedback, windowFeedbackStats, chatUploadImage, chatModelGet,
-  chatStopSession } from '../../api'
+  chatStopSession, windowGetShareLink } from '../../api'
 import AgentPlanTree from '../../components/AgentPlanTree.vue'
 import WorkflowRunPanel from '../../components/WorkflowRunPanel.vue'
 import PromptTemplateInput from '../../components/PromptTemplateInput.vue'
@@ -1052,18 +1052,30 @@ const openMultiAgent = () => {
 }
 
 const copyShareLink = async () => {
-  if (!window.value?.shareToken) return
+  if (!window.value?.id) return
+  const res = await windowGetShareLink(window.value.id)
+  const token = res.data?.token
+  if (!token) {
+    ElMessage.warning('分享链接生成失败')
+    return
+  }
   // 注意：本组件顶层有 `const window = ref(null)` 遮蔽了全局 window —— 这里必须用 globalThis.location
-  const url = `${globalThis.location.origin}/share/${window.value.shareToken}`
+  const url = `${globalThis.location.origin}/share/${token}`
   const ok = await copyText(url)
   if (ok) ElMessage.success('已复制分享链接')
   else ElMessage.warning('复制失败，请手动复制: ' + url)
 }
 
 // 登录态分享页：走 JWT 受保护接口（公开链接 /share/:token 保持免登录不变）
-const openLoginShare = () => {
-  if (!window.value?.shareToken) return
-  router.push(`/share/chat/${window.value.shareToken}`)
+const openLoginShare = async () => {
+  if (!window.value?.id) return
+  const res = await windowGetShareLink(window.value.id)
+  const token = res.data?.token
+  if (!token) {
+    ElMessage.warning('分享链接生成失败')
+    return
+  }
+  router.push(`/share/chat/${token}`)
 }
 
 // ============ AgentPlanTree 事件处理 ============

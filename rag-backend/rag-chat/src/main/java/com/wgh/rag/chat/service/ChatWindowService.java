@@ -25,7 +25,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
-import java.util.UUID;
 
 /**
  * 聊天窗口管理服务
@@ -82,8 +81,8 @@ public class ChatWindowService {
     public ChatWindow create(ChatWindow window) {
         validateWorkflow(window);
 
-        // 生成 share token
-        window.setShareToken(UUID.randomUUID().toString().replace("-", ""));
+        // share_token 为历史字段，保留只读；新建链接统一写入 wgh_share_link
+        window.setShareToken(null);
         window.setShareEnabled(false);
         window.setStatus(window.getStatus() != null ? window.getStatus() : ChatConstants.DEFAULT_STATUS_ENABLED);
         window.setVisibility(ResourceVisibility.normalize(window.getVisibility()));
@@ -109,6 +108,8 @@ public class ChatWindowService {
         }
 
         validateWorkflow(window);
+        // share_token 只读：忽略请求体携带的历史字段，避免被覆盖写入
+        window.setShareToken(null);
         windowMapper.updateById(window);
 
         // MyBatis-Plus updateById 会忽略 null 字段：切换回 RAG/Agent 模式时需显式清空 workflow_id
@@ -195,9 +196,6 @@ public class ChatWindowService {
         if (window.getStatus() == 0) throw new BusinessException("窗口已停用，无法启用分享");
 
         window.setShareEnabled(true);
-        if (window.getShareToken() == null) {
-            window.setShareToken(UUID.randomUUID().toString().replace("-", ""));
-        }
         windowMapper.updateById(window);
         return window;
     }
@@ -213,37 +211,6 @@ public class ChatWindowService {
         window.setShareEnabled(false);
         windowMapper.updateById(window);
         return window;
-    }
-
-    /**
-     * 重新生成分享链接 —— 把 shareToken 改为新生成的 UUID，旧链接立即失效。
-     * 历史会话与消息关联的是 chat_window_id，不受 token 更换影响，会随新链接正常展示。
-     */
-    @Transactional
-    public ChatWindow regenerateShareToken(Long id) {
-        ChatWindow window = windowMapper.selectById(id);
-        if (window == null) throw new BusinessException(ResultCode.RESOURCE_NOT_FOUND, "聊天窗口不存在");
-        DataScopeGuard.assertWritable(window.getCreateBy(), window.getVisibility(), "聊天窗口");
-        if (!Boolean.TRUE.equals(window.getShareEnabled())) {
-            throw new BusinessException(ResultCode.OPERATION_NOT_ALLOWED, "窗口未开启分享，无法重新生成链接");
-        }
-        window.setShareToken(UUID.randomUUID().toString().replace("-", ""));
-        windowMapper.updateById(window);
-        return window;
-    }
-
-    /**
-     * 根据 shareToken 查找（分享页面用）
-     * <p>分享链接按 token 访问，不受 visibility 影响。</p>
-     */
-    @Transactional(readOnly = true)
-    public ChatWindow getByShareToken(String shareToken) {
-        ChatWindow w = windowMapper.selectOne(new LambdaQueryWrapper<ChatWindow>()
-                .eq(ChatWindow::getShareToken, shareToken)
-                .eq(ChatWindow::getShareEnabled, 1)
-                .eq(ChatWindow::getStatus, 1));
-        if (w == null) throw new BusinessException(ResultCode.RESOURCE_NOT_FOUND, "分享链接已失效或窗口已关闭分享");
-        return w;
     }
 
     /**

@@ -184,9 +184,10 @@
 
 | 编号 | 分类 | 用例 | 操作步骤 | 预期结果 |
 |------|------|------|---------|---------|
-| Share-01 | 正常 | 开启分享 | POST /api/chat/windows/{id}/share/enable | 返回 shareToken |
-| Share-02 | 正常 | 关闭分享 | POST /api/chat/windows/{id}/share/disable | 旧 token 立即失效 |
-| Share-03 | 正常 | 重新生成分享 token | POST regenerate | 新 token，旧 token 失效，历史会话保留 |
+| Share-01 | 正常 | 开启分享 | POST /api/chat/windows/{id}/share/enable | 返回窗口 `shareEnabled=true`（不再生成 `share_token`） |
+| Share-01b | 正常 | 获取/复用分享链接 | POST /api/chat/windows/{id}/share/link | 返回 `wgh_share_link` 记录；同租户同窗口同创建人重复调用复用未过期记录 |
+| Share-02 | 正常 | 关闭分享 | POST /api/chat/windows/{id}/share/disable | 该窗口全部 `wgh_share_link` 记录立即吊销 |
+| Share-03 | 正常 | 重新生成分享 token | POST regenerate | 新 token，旧 `wgh_share_link` 记录吊销，历史会话保留 |
 | Share-04 | 安全 | 未登录访问分享页 | GET /share/{token}/window 无 Authorization | 返回 401（需登录），跳登录页 |
 | Share-05 | 安全 | 伪造 token 访问 | 篡改 token → GET share/{token}/window | 返回 404 |
 | Share-06 | 安全 | 分享页 userIdentifier 隔离 | 两个用户各登录同一分享 token → 各自发送消息 | 各自看到独立历史，不串会话 |

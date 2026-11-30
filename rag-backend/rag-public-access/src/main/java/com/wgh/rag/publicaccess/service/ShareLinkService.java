@@ -126,6 +126,66 @@ public class ShareLinkService {
     }
 
     /**
+     * 获取或创建聊天窗口的分享链接。
+     * <p>同一租户、同一创建人对同一窗口重复复制时，复用未吊销且未过期的记录，避免每次新建 token。</p>
+     */
+    @Transactional
+    public ShareLink createOrReuseWindowLink(Long windowId, String windowName, String creator) {
+        if (windowId == null) {
+            throw new BusinessException(ResultCode.PARAM_ERROR, "窗口 ID 不能为空");
+        }
+        String tenantId = TenantContext.tenantIdOrDefault();
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+        List<ShareLink> candidates = shareLinkMapper.selectList(new LambdaQueryWrapper<ShareLink>()
+                .eq(ShareLink::getTenantId, tenantId)
+                .eq(ShareLink::getScope, SCOPE_WINDOW)
+                .eq(ShareLink::getTargetId, windowId)
+                .eq(ShareLink::getCreatedBy, creator)
+                .orderByDesc(ShareLink::getId));
+        for (ShareLink candidate : candidates) {
+            if (Boolean.TRUE.equals(candidate.getRevoked())) {
+                continue;
+            }
+            if (candidate.getExpiresAt() != null && !candidate.getExpiresAt().isAfter(now)) {
+                continue;
+            }
+            return candidate;
+        }
+
+        ShareLink req = new ShareLink();
+        req.setScope(SCOPE_WINDOW);
+        req.setTargetId(windowId);
+        req.setName(windowName == null || windowName.isBlank() ? "聊天分享" : windowName.trim());
+        return create(req, creator);
+    }
+
+    /**
+     * 吊销某个聊天窗口下的全部分享链接（关闭分享 / 删除窗口时级联失效）。
+     */
+    @Transactional
+    public int revokeWindowLinks(Long windowId) {
+        if (windowId == null) {
+            return 0;
+        }
+        List<ShareLink> links = shareLinkMapper.selectList(new LambdaQueryWrapper<ShareLink>()
+                .eq(ShareLink::getScope, SCOPE_WINDOW)
+                .eq(ShareLink::getTargetId, windowId));
+        int revoked = 0;
+        for (ShareLink link : links) {
+            if (Boolean.TRUE.equals(link.getRevoked())) {
+                continue;
+            }
+            link.setRevoked(true);
+            shareLinkMapper.updateById(link);
+            revoked++;
+        }
+        if (revoked > 0) {
+            log.info("级联吊销聊天窗口分享链接: windowId={}, count={}", windowId, revoked);
+        }
+        return revoked;
+    }
+
+    /**
      * 解析有效链接：不存在 / 已吊销 / 已过期 / 次数用尽均给出明确错误
      */
     public ShareLink resolveActive(String token) {

@@ -348,7 +348,7 @@ COMMENT ON COLUMN wgh_chat_window.description IS '窗口描述';
 COMMENT ON COLUMN wgh_chat_window.llm_model_id IS '使用的 Chat 模型 ID';
 COMMENT ON COLUMN wgh_chat_window.knowledge_base_ids IS '关联的知识库 ID 列表（逗号分隔）';
 COMMENT ON COLUMN wgh_chat_window.system_prompt IS '系统提示词';
-COMMENT ON COLUMN wgh_chat_window.share_token IS '分享链接 token';
+COMMENT ON COLUMN wgh_chat_window.share_token IS '历史分享 token（只读保留；新分享链接见 wgh_share_link）';
 COMMENT ON COLUMN wgh_chat_window.share_enabled IS '是否开启分享（0 否 / 1 是）';
 COMMENT ON COLUMN wgh_chat_window.status IS '状态（1 启用 / 0 禁用）';
 COMMENT ON COLUMN wgh_chat_window.visibility IS '可见性：PRIVATE 仅自己 / TEAM 团队可读 / PUBLIC 公开可读';

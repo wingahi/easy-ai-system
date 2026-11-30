@@ -286,7 +286,8 @@ import { ElMessage } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
 import {
   windowPage, windowCreate, windowUpdate, windowDelete, windowDisable, windowEnable,
-  windowEnableShare, windowDisableShare, windowRegenerateShare, chatModelList, kbList as fetchKbList,
+  windowEnableShare, windowDisableShare, windowRegenerateShare, windowGetShareLink,
+  chatModelList, kbList as fetchKbList,
   toolList, workflowList, rerankModelList, windowUpdateVisibility
 } from '../../api'
 import VisibilityControl from '../../components/VisibilityControl.vue'
@@ -492,15 +493,27 @@ const copyText = async (text) => {
   return ok
 }
 const copyShareLink = async (row) => {
-  const url = `${window.location.origin}/share/${row.shareToken}`
+  const res = await windowGetShareLink(row.id)
+  const token = res.data?.token
+  if (!token) {
+    ElMessage.warning('分享链接生成失败')
+    return
+  }
+  const url = `${window.location.origin}/share/${token}`
   const ok = await copyText(url)
   if (ok) ElMessage.success('分享链接已复制')
   else ElMessage.warning('复制失败，请手动复制: ' + url)
 }
 
 // 登录态分享页：走 JWT 受保护接口，与免登录公开页区分
-const openLoginShare = (row) => {
-  window.open(`${window.location.origin}/share/chat/${row.shareToken}`, '_blank')
+const openLoginShare = async (row) => {
+  const res = await windowGetShareLink(row.id)
+  const token = res.data?.token
+  if (!token) {
+    ElMessage.warning('分享链接生成失败')
+    return
+  }
+  window.open(`${window.location.origin}/share/chat/${token}`, '_blank')
 }
 const regenerateShareLink = async (row) => {
   await windowRegenerateShare(row.id)

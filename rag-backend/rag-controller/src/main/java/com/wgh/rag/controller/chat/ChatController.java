@@ -29,6 +29,8 @@ import com.wgh.rag.common.exception.BusinessException;
 import com.wgh.rag.common.security.LoginUser;
 import com.wgh.rag.common.security.RequiresPermission;
 import com.wgh.rag.execution.event.ExecutionStreamSink;
+import com.wgh.rag.publicaccess.entity.ShareLink;
+import com.wgh.rag.publicaccess.service.ShareLinkService;
 import com.wgh.rag.workflow.service.WorkflowService;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import dev.langchain4j.data.message.ToolExecutionResultMessage;
@@ -69,6 +71,8 @@ public class ChatController {
     private final ChatCancellationStore chatCancellationStore;
     /** SSE 事件重放：按 Last-Event-ID 从共享缓冲补齐缺失事件 */
     private final StreamReplayService streamReplayService;
+    /** 分享链接：聊天窗口分享统一落在 wgh_share_link（share_token 仅保留历史只读） */
+    private final ShareLinkService shareLinkService;
 
     // ===== 管理端：聊天窗口 =====
 
@@ -119,6 +123,8 @@ public class ChatController {
     @RequiresPermission(AuthConstants.PERM_CHAT_MANAGE)
     public Result<Void> deleteWindow(@PathVariable Long id) {
         windowService.delete(id);
+        // 窗口删除后级联吊销其分享链接，统一以 wgh_share_link 的吊销状态为准
+        shareLinkService.revokeWindowLinks(id);
         return Result.success();
     }
 
@@ -145,18 +151,32 @@ public class ChatController {
         return Result.success(windowService.enableShare(id));
     }
 
-    @Operation(summary = "禁用分享")
+    @Operation(summary = "获取或创建分享链接（复用未过期的窗口链接）")
+    @PostMapping("/windows/{id}/share/link")
+    @RequiresPermission(AuthConstants.PERM_CHAT_MANAGE)
+    public Result<ShareLink> shareLink(@PathVariable Long id) {
+        ChatWindow window = windowService.enableShare(id);
+        return Result.success(shareLinkService.createOrReuseWindowLink(
+                id, window.getName(), currentUsername()));
+    }
+
+    @Operation(summary = "禁用分享（吊销该窗口全部分享链接）")
     @PostMapping("/windows/{id}/share/disable")
     @RequiresPermission(AuthConstants.PERM_CHAT_MANAGE)
     public Result<ChatWindow> disableShare(@PathVariable Long id) {
-        return Result.success(windowService.disableShare(id));
+        ChatWindow window = windowService.disableShare(id);
+        shareLinkService.revokeWindowLinks(id);
+        return Result.success(window);
     }
 
-    @Operation(summary = "重新生成分享链接（旧 token 立即失效，历史会话保留）")
+    @Operation(summary = "重新生成分享链接（旧链接立即失效，历史会话保留）")
     @PostMapping("/windows/{id}/share/regenerate")
     @RequiresPermission(AuthConstants.PERM_CHAT_MANAGE)
-    public Result<ChatWindow> regenerateShare(@PathVariable Long id) {
-        return Result.success(windowService.regenerateShareToken(id));
+    public Result<ShareLink> regenerateShare(@PathVariable Long id) {
+        ChatWindow window = windowService.enableShare(id);
+        shareLinkService.revokeWindowLinks(id);
+        return Result.success(shareLinkService.createOrReuseWindowLink(
+                id, window.getName(), currentUsername()));
     }
 
     @Operation(summary = "分页查询聊天消息")
@@ -278,7 +298,7 @@ public class ChatController {
     @Operation(summary = "分享页面：停止会话当前的流式生成（显式停止，多实例生效）")
     @PostMapping("/share/{shareToken}/sessions/{sessionId}/stop")
     public Result<Void> shareStopSession(@PathVariable String shareToken, @PathVariable Long sessionId) {
-        ChatWindow window = windowService.getByShareToken(shareToken);
+        ChatWindow window = resolveShareWindow(shareToken);
         windowService.getOwnedSession(window.getId(), sessionId, currentUsername());
         chatCancellationStore.cancel(ChatCancellationStore.sessionKey(sessionId), "explicit");
         return Result.success();
@@ -293,10 +313,26 @@ public class ChatController {
         return com.wgh.rag.common.security.SecurityUtils.currentUsername();
     }
 
+    /**
+     * 按 wgh_share_link 解析登录态分享窗口：有效期/吊销/次数由 ShareLinkService 统一校验，
+     * 窗口是否可用只看窗口状态（删除、停用后链接自然失效）。
+     */
+    private ChatWindow resolveShareWindow(String shareToken) {
+        ShareLink link = shareLinkService.resolveActive(shareToken);
+        if (!ShareLinkService.SCOPE_WINDOW.equals(link.getScope())) {
+            throw new BusinessException(ResultCode.PERMISSION_DENIED, "当前分享链接不是聊天窗口链接");
+        }
+        ChatWindow window = windowService.getById(link.getTargetId());
+        if (window.getStatus() == null || window.getStatus() == 0) {
+            throw new BusinessException(ResultCode.OPERATION_NOT_ALLOWED, "聊天窗口已停用");
+        }
+        return window;
+    }
+
     @Operation(summary = "获取分享窗口信息（需登录）")
     @GetMapping("/share/{shareToken}")
     public Result<ChatWindow> getShareWindow(@PathVariable String shareToken) {
-        return Result.success(windowService.getByShareToken(shareToken));
+        return Result.success(resolveShareWindow(shareToken));
     }
 
     @Operation(summary = "SSE 流式聊天（分享页面，需登录）")
@@ -313,7 +349,7 @@ public class ChatController {
             if (sessionId == null) {
                 throw new BusinessException(ResultCode.PARAM_ERROR, "重连需要提供 sessionId");
             }
-            ChatWindow shareWindow = windowService.getByShareToken(shareToken);
+            ChatWindow shareWindow = resolveShareWindow(shareToken);
             windowService.getOwnedSession(shareWindow.getId(), sessionId, currentUsername());
             SseEmitter resumeEmitter = newEmitter();
             streamReplayService.resume(StreamReplayService.KIND_CHAT, sessionId, lastEventId,
@@ -321,8 +357,9 @@ public class ChatController {
             return resumeEmitter;
         }
         List<String> imageUrls = parseImageUrls(params.get("imageUrls"));
+        ChatWindow shareWindow = resolveShareWindow(shareToken);
         SseEmitter emitter = newEmitter();
-        ChatStreamHandle handle = ragChatService.streamShareChat(shareToken, message, currentUsername(),
+        ChatStreamHandle handle = ragChatService.streamShareChat(shareWindow.getId(), message, currentUsername(),
                 sessionId, imageUrls, new SseExecutionStreamSink(emitter));
         wireLifecycle(emitter, handle);
         return emitter;
@@ -331,14 +368,14 @@ public class ChatController {
     @Operation(summary = "分享页面：列出当前登录用户的历史会话")
     @GetMapping("/share/{shareToken}/sessions")
     public Result<List<ChatSession>> shareSessions(@PathVariable String shareToken) {
-        ChatWindow window = windowService.getByShareToken(shareToken);
+        ChatWindow window = resolveShareWindow(shareToken);
         return Result.success(windowService.listSessions(window.getId(), currentUsername()));
     }
 
     @Operation(summary = "分享页面：新建会话")
     @PostMapping("/share/{shareToken}/sessions")
     public Result<ChatSession> shareCreateSession(@PathVariable String shareToken) {
-        ChatWindow window = windowService.getByShareToken(shareToken);
+        ChatWindow window = resolveShareWindow(shareToken);
         return Result.success(windowService.createSession(window.getId(), currentUsername()));
     }
 
@@ -347,7 +384,7 @@ public class ChatController {
     public Result<Void> shareDeleteSession(
             @PathVariable String shareToken,
             @PathVariable Long sessionId) {
-        ChatWindow window = windowService.getByShareToken(shareToken);
+        ChatWindow window = resolveShareWindow(shareToken);
         windowService.deleteSession(sessionId, currentUsername());
         return Result.success();
     }
@@ -359,7 +396,7 @@ public class ChatController {
             @RequestParam(required = false) Long sessionId,
             @RequestParam(defaultValue = "1") Long page,
             @RequestParam(defaultValue = "20") Long size) {
-        ChatWindow window = windowService.getByShareToken(shareToken);
+        ChatWindow window = resolveShareWindow(shareToken);
         return Result.success(windowService.pageMessages(window.getId(), currentUsername(), sessionId, page, size));
     }
 
@@ -421,7 +458,7 @@ public class ChatController {
     @GetMapping("/share/{shareToken}/sessions/{sessionId}/workflow-state")
     public Result<Map<String, Object>> shareWorkflowState(
             @PathVariable String shareToken, @PathVariable Long sessionId) {
-        ChatWindow window = windowService.getByShareToken(shareToken);
+        ChatWindow window = resolveShareWindow(shareToken);
         windowService.getOwnedSession(window.getId(), sessionId, currentUsername());
         return Result.success(chatWorkflowService.getSessionRunState(sessionId));
     }
@@ -434,7 +471,7 @@ public class ChatController {
             @PathVariable Long runId,
             @RequestHeader(value = SseReplaySupport.HEADER_LAST_EVENT_ID, required = false) String lastEventIdHeader,
             @RequestBody(required = false) Map<String, Object> params) {
-        ChatWindow window = windowService.getByShareToken(shareToken);
+        ChatWindow window = resolveShareWindow(shareToken);
         Long sessionId = parseSessionId(params);
         if (sessionId != null) {
             windowService.getOwnedSession(window.getId(), sessionId, currentUsername());
@@ -457,7 +494,7 @@ public class ChatController {
             @PathVariable String shareToken,
             @PathVariable Long runId,
             @RequestParam(required = false) Long sessionId) {
-        ChatWindow window = windowService.getByShareToken(shareToken);
+        ChatWindow window = resolveShareWindow(shareToken);
         if (sessionId != null) {
             windowService.getOwnedSession(window.getId(), sessionId, currentUsername());
         }

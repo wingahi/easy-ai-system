@@ -323,6 +323,7 @@ SSE 事件：`start`、`retrieve`、`content`、`sources`、`accuracy`、`metric
 | Widget 嵌入 | `shareToken` + 域名/IP 白名单 + 短期 grant | `/widget.js` 先授权再注入 iframe；grant 默认 30 分钟 |
 | 开放 API `/api/open/v1/**` | `X-API-Key` / Bearer Key | scope、IP/CIDR 白名单、调用日志、配额与限流 |
 
+- **聊天窗口分享**：统一写入 `wgh_share_link`（`scope=WINDOW`、`target_id=chat_window_id`）；`wgh_chat_window.share_token` 仅为历史字段、只读保留，旧 token 由一次性迁移脚本回填为 WINDOW 链接；
 - **限流**：Redis Lua 滑动窗口，维度 `share-token / share-ip / share-chat / share-kb / share-embed / api-key / api-ip`，key 由“维度 + 主体 + 接口路径”组成；Redis 不可用时降级为单机内存并输出 WARN；
 - **分享密码**：按 `token + 客户端 IP` 计失败次数，默认 5 次失败锁定 15 分钟，成功可重置；
 - **API Key**：仅存 SHA-256 哈希，明文创建时返回一次；校验顺序为 提取 → 哈希反查 → 吊销/过期 → IP 白名单 → scope；

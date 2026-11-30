@@ -108,3 +108,16 @@ mvn -o -fae -Dmaven.test.failure.ignore=true test
 - 全量 24 模块：**1301 用例、1300 通过、0 失败、0 错误、1 跳过**，`BUILD SUCCESS`。
 - **无与本批 SQL 迁移相关的失败/错误**；`rag-kb`、`rag-auth`、`rag-quota`、`rag-scheduler`、`rag-workflow` 等改动集中的模块均全绿。
 - 迁移的前置验证（XML 加载、语句绑定、编译）全部通过；真实 PostgreSQL 专有语义仍依赖后续 E2E / 联调环境背书。
+
+## 7. 分享链接修复后的定向回归（2026-11-30 追加）
+
+聊天窗口分享链接统一到 `wgh_share_link` 后，补充以下验证（未重跑全量，避免影响运行中的 E2E 环境）：
+
+| 验证项 | 命令/范围 | 结果 |
+| --- | --- | --- |
+| 编译 | `mvn -DskipTests clean compile`（JDK 21，24 模块） | `BUILD SUCCESS` |
+| 公开访问既有用例 | `PublicAccessUnitTest`（19）+ `PublicAccessRedisSecurityTest`（12） | 31/31 通过，0 失败 0 错误 |
+| 新增窗口链接用例 | `ShareLinkWindowLinkUnitTest`（复用未过期记录、过期/吊销后新建、批量吊销） | 3/3 通过，0 失败 0 错误 |
+| 聊天窗口服务用例 | `ChatWindowServiceOwnershipTest`、`ChatWindowServiceVisibilityTest`（rag-chat 模块） | 模块 `BUILD SUCCESS` |
+
+新增用例文件：`rag-app/src/test/java/com/wgh/rag/publicaccess/ShareLinkWindowLinkUnitTest.java`。

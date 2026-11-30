@@ -130,6 +130,8 @@ export const windowEnable = (id) => request.post(`/chat/windows/${id}/enable`)
 export const windowEnableShare = (id) => request.post(`/chat/windows/${id}/share/enable`)
 export const windowDisableShare = (id) => request.post(`/chat/windows/${id}/share/disable`)
 export const windowRegenerateShare = (id) => request.post(`/chat/windows/${id}/share/regenerate`)
+// 获取或复用聊天窗口分享链接（统一落在 wgh_share_link，返回的 token 用于拼接 /share/<token>）
+export const windowGetShareLink = (id) => request.post(`/chat/windows/${id}/share/link`)
 export const windowGetByShareToken = (token) => request.get(`/chat/share/${token}`)
 // 分享页面的匿名会话（按 sessionKey 区分）
 export const shareSessions = (token, params) => request.get(`/chat/share/${token}/sessions`, { params })

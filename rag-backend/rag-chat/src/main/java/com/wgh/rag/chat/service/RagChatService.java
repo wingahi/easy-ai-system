@@ -345,23 +345,18 @@ public class RagChatService {
     }
 
     /**
-     * 分享窗口流式聊天（无需登录，验证 shareToken）
+     * 分享窗口流式聊天（分享 token 已在接入层按 wgh_share_link 解析为窗口）
      * sessionId 为空时复用该匿名用户最近一次会话，否则使用指定会话（需校验归属）
      *
      * <p>带 {@code @Transactional}：controller 经代理调用，随后的 {@code streamChat} 自调用共享同一事务，
      * 使「计数 + 流水 + 会话 + 用户消息」在分享入口同样原子（与普通入口一致）。</p>
      */
     @Transactional
-    public ChatStreamHandle streamShareChat(String shareToken, String userMessage, String sessionKey,
+    public ChatStreamHandle streamShareChat(Long windowId, String userMessage, String sessionKey,
                                             Long sessionId, List<String> imageUrls,
                                             ExecutionStreamSink eventSink) {
-        ChatWindow window = windowMapper.selectOne(
-                new LambdaQueryWrapper<ChatWindow>()
-                        .eq(ChatWindow::getShareToken, shareToken)
-                        .eq(ChatWindow::getShareEnabled, 1)
-                        .eq(ChatWindow::getStatus, 1));
-
-        if (window == null) {
+        ChatWindow window = windowMapper.selectById(windowId);
+        if (window == null || window.getStatus() == null || window.getStatus() == 0) {
             throw new BusinessException("分享链接无效或已停用");
         }
 
