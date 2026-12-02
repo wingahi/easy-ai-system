@@ -8,6 +8,7 @@ import com.wgh.rag.chat.service.cost.ChatCostSettler;
 import com.wgh.rag.chat.service.evaluation.ChatEvaluationService;
 import com.wgh.rag.chat.service.prompt.ChatCitationAssembler;
 import com.wgh.rag.chat.service.prompt.ChatContextBudgetService;
+import com.wgh.rag.chat.service.prompt.ResponseFormatValidator;
 import com.wgh.rag.chat.service.session.ChatMessageStore;
 import com.wgh.rag.common.metrics.RagMetrics;
 import com.wgh.rag.data.tenant.TenantTransactionTemplate;
@@ -17,15 +18,18 @@ import com.wgh.rag.llm.failover.FailoverAttempt;
 import com.wgh.rag.llm.failover.FailoverErrors;
 import com.wgh.rag.llm.failover.StreamingModelFailover;
 import com.wgh.rag.llm.factory.ModelCacheManager;
+import com.wgh.rag.llm.util.ResponseFormatSupport;
 import com.wgh.rag.tool.fallback.ToolInvocationOutcome;
 import com.wgh.rag.tool.fallback.ToolInvoker;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.ChatMessage;
 import dev.langchain4j.data.message.ToolExecutionResultMessage;
+import dev.langchain4j.data.message.UserMessage;
 import dev.langchain4j.data.segment.TextSegment;
 import dev.langchain4j.model.chat.StreamingChatModel;
 import dev.langchain4j.model.chat.request.ChatRequest;
+import dev.langchain4j.model.chat.request.ResponseFormat;
 import dev.langchain4j.model.chat.response.ChatResponse;
 import dev.langchain4j.model.chat.response.StreamingChatResponseHandler;
 import dev.langchain4j.model.output.TokenUsage;
@@ -61,6 +65,10 @@ final class ChatAnswerStreamer {
     private final RagMetrics metrics;
     /** 终态落库/结算显式租户事务：流式回调线程不继承请求线程的租户上下文与事务。 */
     private final TenantTransactionTemplate transactions;
+
+    /** 返回格式本地校验；字段注入避免改变构造器签名（单测未注入时跳过校验）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ResponseFormatValidator formatValidator;
 
     /** 按故障转移链路启动第 index 个模型。 */
     void start(ChatTurnContext ctx, int index) {
@@ -202,10 +210,13 @@ final class ChatAnswerStreamer {
                     ctx.messages.addAll(toolResults);
                     contextBudgetService.applyToolResultBudget(ctx.messages);
 
-                    ChatRequest nextRequest = ChatRequest.builder()
+                    ChatRequest.Builder nextBuilder = ChatRequest.builder()
                             .messages(new ArrayList<>(ctx.messages))
-                            .toolSpecifications(ctx.toolSpecs)
-                            .build();
+                            .toolSpecifications(ctx.toolSpecs);
+                    if (ResponseFormatSupport.isJsonFormat(ctx.responseFormat)) {
+                        nextBuilder.responseFormat(ResponseFormat.JSON);
+                    }
+                    ChatRequest nextRequest = nextBuilder.build();
 
                     try {
                         streamChatWithTools(streamingModel, nextRequest, ctx, attempt);
@@ -245,6 +256,30 @@ final class ChatAnswerStreamer {
             return;
         }
 
+        // 返回格式本地校验：JSON_OBJECT 剥离围栏后解析；JSON_SCHEMA 额外做 schema 校验并支持一次重试
+        String answer = fullAnswer;
+        if (formatValidator != null && ResponseFormatSupport.isJsonFormat(ctx.responseFormat)) {
+            ResponseFormatValidator.Result result =
+                    formatValidator.validate(ctx.responseFormat, ctx.responseSchema, answer);
+            if (!result.valid() && ResponseFormatSupport.JSON_SCHEMA.equals(
+                    ResponseFormatSupport.normalize(ctx.responseFormat)) && !ctx.formatRetried) {
+                ctx.formatRetried = true;
+                String retried = retryResponseFormat(ctx, answer, result.error());
+                if (retried != null) {
+                    result = formatValidator.validate(ctx.responseFormat, ctx.responseSchema, retried);
+                }
+            }
+            if (!result.valid()) {
+                log.warn("返回内容不满足 {} 格式，拒绝完成: {}", ctx.responseFormat, result.error());
+                ctx.events.send(ChatEvents.ERROR, Map.of(
+                        "code", "RESPONSE_FORMAT_INVALID",
+                        "text", "返回内容不符合 " + ctx.responseFormat + " 格式: " + result.error()));
+                return;
+            }
+            answer = result.normalized();
+        }
+        final String finalAnswer = answer;
+
         try {
             List<Map<String, Object>> sourceList = ChatCitationAssembler.buildSourcesList(ctx.retrievedMatches);
             ctx.events.send(ChatEvents.SOURCES, sourceList);
@@ -252,14 +287,14 @@ final class ChatAnswerStreamer {
             // 正确率同样依赖知识库 —— 未关联知识库时不下发/不持久化
             boolean hasKb = !ctx.kbIds.isEmpty();
             Double accuracyRate = hasKb
-                    ? ChatCitationAssembler.calculateAccuracyRate(fullAnswer, ctx.retrievedMatches) : null;
+                    ? ChatCitationAssembler.calculateAccuracyRate(finalAnswer, ctx.retrievedMatches) : null;
             if (accuracyRate != null) {
                 ctx.events.send(ChatEvents.ACCURACY, Map.of("accuracyRate", accuracyRate));
             }
 
             RetrievalMetricsCalculator.RetrievalMetrics retrievalMetrics = null;
             if (ctx.evaluationScheme.hasMetrics() && hasKb) {
-                retrievalMetrics = RetrievalMetricsCalculator.compute(fullAnswer, ctx.retrievedMatches);
+                retrievalMetrics = RetrievalMetricsCalculator.compute(finalAnswer, ctx.retrievedMatches);
                 ctx.events.send(ChatEvents.METRICS, Map.of(
                         "mrr", retrievalMetrics.mrr(),
                         "ndcg", retrievalMetrics.ndcg(),
@@ -273,35 +308,56 @@ final class ChatAnswerStreamer {
 
             com.wgh.rag.chat.entity.ChatMessage saved = transactions.execute(ctx.tenantId, false, () -> {
                 com.wgh.rag.chat.entity.ChatMessage persisted = messageStore.saveAssistantMessage(
-                        ctx.session, fullAnswer, sourceList, ctx.hitRate, accuracyRate,
+                        ctx.session, finalAnswer, sourceList, ctx.hitRate, accuracyRate,
                         mrr, ndcg);
 
-                costSettler.settle(ctx.window, ctx.userMessage, ctx.retrievedMatches, fullAnswer, persisted,
+                costSettler.settle(ctx.window, ctx.userMessage, ctx.retrievedMatches, finalAnswer, persisted,
                         ctx.state.inputTokens(), ctx.state.outputTokens(),
                         ctx.actualModel.get(), ctx.quotaUsername);
 
                 // 语义缓存：写入问答对（缓存命中路径提前 return，不会走到这里）
                 if (Boolean.TRUE.equals(ctx.window.getSemanticCacheEnabled())) {
-                    semanticCacheService.save(ctx.window.getId(), ctx.kbIds, ctx.userMessage, fullAnswer);
+                    semanticCacheService.save(ctx.window.getId(), ctx.kbIds, ctx.userMessage, finalAnswer);
                 }
                 return persisted;
             });
 
             Map<String, Object> doneData = new HashMap<>();
-            doneData.put("fullResponse", fullAnswer);
+            doneData.put("fullResponse", finalAnswer);
             if (accuracyRate != null) doneData.put("accuracyRate", accuracyRate);
             if (saved != null && saved.getId() != null) doneData.put("assistantMessageId", saved.getId());
             ctx.events.send(ChatEvents.DONE, doneData);
 
             if (ctx.evaluationScheme.hasLlmJudge()) {
                 evaluationService.runLlmJudgeAsync(ctx.window, ctx.userMessage, ctx.retrievedMatches,
-                        fullAnswer, ctx.events, saved, ctx.tenantId);
+                        finalAnswer, ctx.events, saved, ctx.tenantId);
             } else {
                 ctx.events.completeQuietly();
             }
         } finally {
             // 流正常结束：本轮不可能再产出，收口（有产出结算 / 无产出退款）
             ctx.completeTurn();
+        }
+    }
+
+    /** JSON_SCHEMA 校验失败时的一次同步重试（非流式模型 + JSON 模式）。 */
+    private String retryResponseFormat(ChatTurnContext ctx, String previous, String error) {
+        try {
+            LlmModel model = ctx.actualModel.get();
+            if (model == null) return null;
+            List<ChatMessage> messages = new ArrayList<>(ctx.messages);
+            messages.add(AiMessage.from(previous));
+            messages.add(UserMessage.from("上一次输出未通过 JSON Schema 校验：" + error
+                    + "。请仅输出符合该 JSON Schema 的 JSON 对象，不要输出解释或 Markdown。"));
+            ChatRequest request = ChatRequest.builder()
+                    .messages(messages)
+                    .responseFormat(ResponseFormat.JSON)
+                    .build();
+            ChatResponse response = modelCacheManager.getChatModel(model.getId()).chat(request);
+            return response != null && response.aiMessage() != null ? response.aiMessage().text() : null;
+        } catch (Exception e) {
+            log.warn("返回格式重试失败: {}", e.getMessage());
+            return null;
         }
     }
 

@@ -30,6 +30,14 @@ public interface ChatConstants {
     // ============ 窗口默认参数 ============
     int DEFAULT_MAX_HISTORY_MESSAGES = 20;
     double DEFAULT_TEMPERATURE = 0.7;
+
+    /** 返回格式 */
+    String RESPONSE_FORMAT_TEXT = "TEXT";
+    String RESPONSE_FORMAT_JSON_OBJECT = "JSON_OBJECT";
+    String RESPONSE_FORMAT_JSON_SCHEMA = "JSON_SCHEMA";
+    String DEFAULT_RESPONSE_FORMAT = RESPONSE_FORMAT_TEXT;
+    String DEFAULT_RESPONSE_SCHEMA_NAME = "wgh.output";
+    int MAX_RESPONSE_SCHEMA_BYTES = 32768;
     int DEFAULT_STATUS_ENABLED = 1;
     int STATUS_DISABLED = 0;
 

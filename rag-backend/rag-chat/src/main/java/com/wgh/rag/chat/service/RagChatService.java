@@ -26,6 +26,7 @@ import com.wgh.rag.execution.event.ExecutionStreamSink;
 import com.wgh.rag.execution.model.ExecutionStatus;
 import com.wgh.rag.llm.entity.LlmModel;
 import com.wgh.rag.llm.service.LlmModelService;
+import com.wgh.rag.llm.util.ResponseFormatSupport;
 import com.wgh.rag.quota.service.QuotaService;
 import com.wgh.rag.tool.executor.ToolExecutionEngine;
 import dev.langchain4j.data.segment.TextSegment;
@@ -98,7 +99,16 @@ public class RagChatService {
                                        boolean shareMode, List<String> imageUrls,
                                        ExecutionStreamSink eventSink) {
         return streamChat(windowId, sessionId, userMessage, shareMode, imageUrls, eventSink,
-                StreamBillingObserver.NOOP);
+                StreamBillingObserver.NOOP, null, null, null);
+    }
+
+    /** 保持既有 7 参调用兼容：不覆盖窗口返回格式。 */
+    @Transactional
+    public ChatStreamHandle streamChat(Long windowId, Long sessionId, String userMessage,
+                                       boolean shareMode, List<String> imageUrls,
+                                       ExecutionStreamSink eventSink, StreamBillingObserver billingObserver) {
+        return streamChat(windowId, sessionId, userMessage, shareMode, imageUrls, eventSink,
+                billingObserver, null, null, null);
     }
 
     /**
@@ -113,11 +123,31 @@ public class RagChatService {
     @Transactional
     public ChatStreamHandle streamChat(Long windowId, Long sessionId, String userMessage,
                                        boolean shareMode, List<String> imageUrls,
-                                       ExecutionStreamSink eventSink, StreamBillingObserver billingObserver) {
+                                       ExecutionStreamSink eventSink, StreamBillingObserver billingObserver,
+                                       String requestedResponseFormat, String requestedResponseSchema,
+                                       String requestedResponseSchemaName) {
         StreamBillingObserver observer = billingObserver == null ? StreamBillingObserver.NOOP : billingObserver;
         ChatWindow window = windowMapper.selectById(windowId);
         if (window == null || window.getStatus() == 0) {
             throw new BusinessException("聊天窗口不可用");
+        }
+
+        // 返回格式：请求 > 窗口；窗口默认 JSON_SCHEMA 但上游不支持时降级为 JSON_OBJECT
+        final String provider = resolveModelProvider(window);
+        final String responseFormat = ResponseFormatSupport.degradeIfUnsupported(provider,
+                requestedResponseFormat != null ? requestedResponseFormat : window.getResponseFormat());
+        final boolean jsonSchema = ResponseFormatSupport.JSON_SCHEMA.equals(responseFormat);
+        final String responseSchema = jsonSchema
+                ? (requestedResponseSchema != null ? requestedResponseSchema : window.getResponseSchema())
+                : null;
+        final String responseSchemaName = jsonSchema
+                ? (requestedResponseSchemaName != null ? requestedResponseSchemaName : window.getResponseSchemaName())
+                : null;
+        if (ResponseFormatSupport.JSON_SCHEMA.equals(ResponseFormatSupport.normalize(
+                requestedResponseFormat != null ? requestedResponseFormat : window.getResponseFormat()))
+                && !ResponseFormatSupport.JSON_SCHEMA.equals(responseFormat)) {
+            log.warn("上游 provider={} 不支持 json_schema，窗口 {} 降级为 JSON_OBJECT + 本地 schema 校验",
+                    provider, window.getId());
         }
 
         final List<String> images = imageUrls == null ? List.of() : imageUrls;
@@ -205,6 +235,9 @@ public class RagChatService {
                     .cancellation(cancellation)
                     .outputHook(onOutput)
                     .completionHook(onTurnComplete)
+                    .responseFormat(responseFormat)
+                    .responseSchema(responseSchema)
+                    .responseSchemaName(responseSchemaName)
                     .build();
             // 增量登记「进行中」运行态（失败不影响对话；结束在 finally 注销）
             InteractiveRunRegistry.RunRegistration registration =
@@ -293,6 +326,18 @@ public class RagChatService {
             return false;
         } catch (Exception e) {
             return false;
+        }
+    }
+
+    /** 解析窗口主模型的 provider，用于返回格式能力判断；解析失败返回 null（按 TEXT 能力处理）。 */
+    private String resolveModelProvider(ChatWindow window) {
+        try {
+            if (window.getLlmModelId() == null) return null;
+            LlmModel model = llmModelService.getChatModel(window.getLlmModelId());
+            return model == null ? null : model.getProvider();
+        } catch (RuntimeException e) {
+            log.warn("解析窗口 {} 的模型 provider 失败: {}", window.getId(), e.getMessage());
+            return null;
         }
     }
 

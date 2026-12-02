@@ -11,6 +11,9 @@ import com.wgh.rag.common.result.PageResult;
 import com.wgh.rag.common.result.ResultCode;
 import com.wgh.rag.common.security.SecurityUtils;
 import com.wgh.rag.controller.support.SseExecutionStreamSink;
+import com.wgh.rag.llm.entity.LlmModel;
+import com.wgh.rag.llm.service.LlmModelService;
+import com.wgh.rag.llm.util.ResponseFormatSupport;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
@@ -80,6 +83,7 @@ public class OpenAiCompatController {
     private final ChatWindowService windowService;
     private final RagChatService ragChatService;
     private final ObjectMapper objectMapper;
+    private final LlmModelService llmModelService;
 
     @Operation(summary = "列出可用模型（已启用的聊天窗口）")
     @GetMapping("/models")
@@ -114,6 +118,21 @@ public class OpenAiCompatController {
         PromptPayload prompt = extractPrompt(body.get("messages"));
         boolean stream = isTrue(body.get("stream"));
         boolean includeUsage = stream && includeUsage(body.get("stream_options"));
+        ResponseFormatRequest responseFormat = parseResponseFormat(body.get("response_format"));
+        if (responseFormat != null && ResponseFormatSupport.JSON_SCHEMA.equals(responseFormat.format())
+                && !ResponseFormatSupport.supportsJsonSchema(resolveProvider(window))) {
+            // 客户端显式要求 json_schema 而上游不支持：按 OpenAI 语义返回 400
+            Map<String, Object> error = new LinkedHashMap<>();
+            error.put("message", "当前模型不支持 response_format.type=json_schema，请使用 json_object 或 text");
+            error.put("type", "invalid_request_error");
+            error.put("param", "response_format");
+            error.put("code", "response_format_not_supported");
+            Map<String, Object> errorBody = new LinkedHashMap<>();
+            errorBody.put("error", error);
+            return ResponseEntity.badRequest()
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(output -> objectMapper.writeValue(output, errorBody));
+        }
 
         String identifier = currentApiIdentity();
         Long sessionId = resolveSession(window, body, identifier);
@@ -121,7 +140,11 @@ public class OpenAiCompatController {
         // 在请求线程内调用，配额/窗口校验等同步异常可返回正确的 HTTP 状态码
         SseEmitter upstream = new SseEmitter(ChatConstants.SSE_TIMEOUT_MS);
         withApiIdentity(identifier, () -> ragChatService.streamChat(window.getId(), sessionId,
-                prompt.text(), true, prompt.images(), new SseExecutionStreamSink(upstream)));
+                prompt.text(), true, prompt.images(), new SseExecutionStreamSink(upstream),
+                com.wgh.rag.chat.service.stream.StreamBillingObserver.NOOP,
+                responseFormat == null ? null : responseFormat.format(),
+                responseFormat == null ? null : responseFormat.schema(),
+                responseFormat == null ? null : responseFormat.schemaName()));
 
         String completionId = "chatcmpl-" + UUID.randomUUID().toString().replace("-", "");
         long created = Instant.now().getEpochSecond();
@@ -165,6 +188,7 @@ public class OpenAiCompatController {
         response.put("choices", List.of(choice));
         response.put("usage", sink.usage());
         response.put("wgh_session_id", sessionId);
+        response.put("wgh_sources", sink.sources());
 
         return ResponseEntity.ok()
                 .contentType(MediaType.APPLICATION_JSON)
@@ -213,6 +237,56 @@ public class OpenAiCompatController {
         }
         windowService.getOwnedSession(window.getId(), sessionId, identifier);
         return sessionId;
+    }
+
+    private record ResponseFormatRequest(String format, String schema, String schemaName) {
+    }
+
+    /** 解析 OpenAI response_format；未提供返回 null（使用窗口默认）。 */
+    private ResponseFormatRequest parseResponseFormat(Object raw) {
+        if (!(raw instanceof Map<?, ?> format)) {
+            return null;
+        }
+        String type = asString(format.get("type"));
+        if (type == null || type.isBlank()) {
+            throw new BusinessException(ResultCode.PARAM_ERROR, "response_format.type 不能为空");
+        }
+        if ("text".equalsIgnoreCase(type)) {
+            return new ResponseFormatRequest(ResponseFormatSupport.TEXT, null, null);
+        }
+        if ("json_object".equalsIgnoreCase(type)) {
+            return new ResponseFormatRequest(ResponseFormatSupport.JSON_OBJECT, null, null);
+        }
+        if (!"json_schema".equalsIgnoreCase(type)) {
+            throw new BusinessException(ResultCode.PARAM_ERROR,
+                    "response_format.type 非法，仅支持 text / json_object / json_schema");
+        }
+        if (!(format.get("json_schema") instanceof Map<?, ?> schemaWrapper)) {
+            throw new BusinessException(ResultCode.PARAM_ERROR, "response_format.json_schema 不能为空");
+        }
+        Object schema = schemaWrapper.get("schema");
+        if (!(schema instanceof Map<?, ?>)) {
+            throw new BusinessException(ResultCode.PARAM_ERROR, "response_format.json_schema.schema 必须是 JSON 对象");
+        }
+        String schemaText;
+        try {
+            schemaText = objectMapper.writeValueAsString(schema);
+        } catch (Exception e) {
+            throw new BusinessException(ResultCode.PARAM_ERROR, "response_format.json_schema.schema 序列化失败");
+        }
+        String name = asString(schemaWrapper.get("name"));
+        return new ResponseFormatRequest(ResponseFormatSupport.JSON_SCHEMA, schemaText, name);
+    }
+
+    private String resolveProvider(ChatWindow window) {
+        try {
+            if (window.getLlmModelId() == null) return null;
+            LlmModel model = llmModelService.getChatModel(window.getLlmModelId());
+            return model == null ? null : model.getProvider();
+        } catch (RuntimeException e) {
+            log.warn("解析窗口 {} 的模型 provider 失败: {}", window.getId(), e.getMessage());
+            return null;
+        }
     }
 
     private PromptPayload extractPrompt(Object messages) {
@@ -272,9 +346,23 @@ public class OpenAiCompatController {
         return new PromptPayload(text.toString().trim(), images);
     }
 
+    /**
+     * 校验当前请求来自 API Key 认证，并返回 Key 归属用户的会话身份。
+     * <p>
+     * 鉴权判定基于认证主体本身（过滤器写入的 ROLE_API_CLIENT），不能按 username 前缀判断：
+     * 过滤器为了沿用 Key 创建人的资源可见性，会把 LoginUser.username 设为 key.createdBy（如 admin）。
+     * 但返回的身份仍须取 {@code SecurityUtils.currentUsername()}——会话归属由本方法传入的
+     * identifier 创建，chat 内部（withApiIdentity 之后）也用同一来源的身份校验会话，
+     * 若这里返回 api_&lt;keyId&gt; 会造成「会话不存在或无权访问」。
+     */
     private String currentApiIdentity() {
-        String identifier = SecurityUtils.currentUsername();
-        if (identifier == null || !identifier.startsWith("api_")) {
+        org.springframework.security.core.Authentication authentication =
+                SecurityContextHolder.getContext().getAuthentication();
+        boolean apiClient = authentication != null && authentication.isAuthenticated()
+                && authentication.getAuthorities().stream()
+                .anyMatch(authority -> "ROLE_API_CLIENT".equals(authority.getAuthority()));
+        String identifier = apiClient ? SecurityUtils.currentUsername() : null;
+        if (identifier == null || identifier.isBlank()) {
             throw new BusinessException(ResultCode.UNAUTHORIZED, "OpenAI 兼容接口仅支持 API Key 鉴权");
         }
         return identifier;

@@ -4,6 +4,8 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.wgh.rag.chat.constant.ChatConstants;
 import com.wgh.rag.chat.entity.ChatMessage;
 import com.wgh.rag.chat.entity.ChatSession;
@@ -17,6 +19,7 @@ import com.wgh.rag.common.result.ResultCode;
 import com.wgh.rag.data.scope.DataScopeContext;
 import com.wgh.rag.data.scope.DataScopeGuard;
 import com.wgh.rag.data.scope.ResourceVisibility;
+import com.wgh.rag.llm.util.ResponseFormatSupport;
 import com.wgh.rag.workflow.entity.Workflow;
 import com.wgh.rag.workflow.service.WorkflowService;
 import lombok.RequiredArgsConstructor;
@@ -24,7 +27,10 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.nio.charset.StandardCharsets;
+import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 聊天窗口管理服务
@@ -38,6 +44,8 @@ public class ChatWindowService {
     private final ChatSessionMapper sessionMapper;
     private final ChatMessageMapper messageMapper;
     private final WorkflowService workflowService;
+
+    private static final ObjectMapper SCHEMA_MAPPER = new ObjectMapper();
 
     @Transactional(readOnly = true)
     public PageResult<ChatWindow> page(Long page, Long size, String keyword) {
@@ -92,6 +100,7 @@ public class ChatWindowService {
         if (window.getEvaluationScheme() == null || window.getEvaluationScheme().isBlank()) {
             window.setEvaluationScheme(ChatConstants.EVALUATION_SCHEME_NONE);
         }
+        validateResponseFormat(window);
 
         windowMapper.insert(window);
         return window;
@@ -108,6 +117,11 @@ public class ChatWindowService {
         }
 
         validateWorkflow(window);
+        // 返回格式：请求未携带时沿用存量值，再统一校验
+        if (window.getResponseFormat() == null) window.setResponseFormat(existing.getResponseFormat());
+        if (window.getResponseSchema() == null) window.setResponseSchema(existing.getResponseSchema());
+        if (window.getResponseSchemaName() == null) window.setResponseSchemaName(existing.getResponseSchemaName());
+        validateResponseFormat(window);
         // share_token 只读：忽略请求体携带的历史字段，避免被覆盖写入
         window.setShareToken(null);
         windowMapper.updateById(window);
@@ -131,6 +145,79 @@ public class ChatWindowService {
                     .set(ChatWindow::getRewriteModelId, null));
         }
         return window;
+    }
+
+    /**
+     * 校验返回格式：枚举合法、JSON_SCHEMA 必须提供且可解析、大小受限、禁止外部 $ref。
+     */
+    private void validateResponseFormat(ChatWindow window) {
+        String raw = window.getResponseFormat();
+        if (raw == null || raw.isBlank()) {
+            window.setResponseFormat(ChatConstants.DEFAULT_RESPONSE_FORMAT);
+        } else {
+            if (!ResponseFormatSupport.isValid(raw)) {
+                throw new BusinessException(ResultCode.PARAM_ERROR,
+                        "response_format 非法，仅支持 TEXT / JSON_OBJECT / JSON_SCHEMA");
+            }
+            window.setResponseFormat(ResponseFormatSupport.normalize(raw));
+        }
+
+        if (!ResponseFormatSupport.JSON_SCHEMA.equals(window.getResponseFormat())) {
+            window.setResponseSchema(null);
+            window.setResponseSchemaName(null);
+            return;
+        }
+
+        String schema = window.getResponseSchema();
+        if (schema == null || schema.isBlank()) {
+            throw new BusinessException(ResultCode.PARAM_ERROR, "JSON_SCHEMA 模式下 response_schema 不能为空");
+        }
+        if (schema.getBytes(StandardCharsets.UTF_8).length > ChatConstants.MAX_RESPONSE_SCHEMA_BYTES) {
+            throw new BusinessException(ResultCode.PARAM_ERROR,
+                    "response_schema 过大，最多 " + ChatConstants.MAX_RESPONSE_SCHEMA_BYTES + " 字节");
+        }
+        JsonNode root;
+        try {
+            root = SCHEMA_MAPPER.readTree(schema);
+        } catch (Exception e) {
+            throw new BusinessException(ResultCode.PARAM_ERROR, "response_schema 不是合法 JSON");
+        }
+        if (root == null || !root.isObject()) {
+            throw new BusinessException(ResultCode.PARAM_ERROR, "response_schema 必须是 JSON 对象");
+        }
+        assertNoExternalRef(root);
+
+        String name = window.getResponseSchemaName();
+        if (name == null || name.isBlank()) {
+            window.setResponseSchemaName(ChatConstants.DEFAULT_RESPONSE_SCHEMA_NAME);
+        } else if (name.trim().length() > 64) {
+            throw new BusinessException(ResultCode.PARAM_ERROR, "response_schema_name 最长 64 字符");
+        } else {
+            window.setResponseSchemaName(name.trim());
+        }
+    }
+
+    /** 递归拒绝外部 $ref（仅允许同文档 #/... 引用），避免加载远程 schema。 */
+    private void assertNoExternalRef(JsonNode node) {
+        if (node == null) return;
+        if (node.isObject()) {
+            Iterator<Map.Entry<String, JsonNode>> fields = node.fields();
+            while (fields.hasNext()) {
+                Map.Entry<String, JsonNode> entry = fields.next();
+                if ("$ref".equals(entry.getKey())) {
+                    String ref = entry.getValue() == null ? null : entry.getValue().asText("");
+                    if (ref == null || !ref.startsWith("#")) {
+                        throw new BusinessException(ResultCode.PARAM_ERROR,
+                                "response_schema 不允许外部 $ref，仅支持 #/ 内部引用");
+                    }
+                }
+                assertNoExternalRef(entry.getValue());
+            }
+        } else if (node.isArray()) {
+            for (JsonNode item : node) {
+                assertNoExternalRef(item);
+            }
+        }
     }
 
     /**

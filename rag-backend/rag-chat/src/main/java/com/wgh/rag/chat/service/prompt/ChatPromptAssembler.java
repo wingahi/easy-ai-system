@@ -13,6 +13,7 @@ import com.wgh.rag.config.property.RagProperties;
 import com.wgh.rag.kb.mapper.KnowledgeBaseMapper;
 import com.wgh.rag.kb.service.AgentMemoryService;
 import com.wgh.rag.llm.util.HistoryContextBudgeter;
+import com.wgh.rag.llm.util.ResponseFormatSupport;
 import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.ChatMessage;
 import dev.langchain4j.data.message.Content;
@@ -90,7 +91,36 @@ public class ChatPromptAssembler {
             sb.append("助手角色设定：\n").append(custom).append("\n\n");
         }
 
+        appendResponseFormatInstruction(sb, window);
         return sb.toString();
+    }
+
+    /**
+     * 按窗口返回格式追加输出约束；引用编号必须写在 JSON 字符串字段内，避免与结构化输出冲突。
+     */
+    static void appendResponseFormatInstruction(StringBuilder sb, ChatWindow window) {
+        String format = ResponseFormatSupport.normalize(window.getResponseFormat());
+        if (ResponseFormatSupport.TEXT.equals(format)) {
+            return;
+        }
+        sb.append("输出格式要求：\n");
+        if (ResponseFormatSupport.JSON_OBJECT.equals(format)) {
+            sb.append("""
+                    1. 只输出一个合法的 JSON 对象，不要输出 Markdown、代码块围栏或任何解释文字。
+                    2. JSON 中所有知识库引用编号（如 [S1]、[S2]）必须写在字符串字段内，编号必须与知识库上下文一致。
+                    3. 确保 JSON 可被标准解析器直接解析。
+                    """);
+            return;
+        }
+        sb.append("""
+                1. 只输出一个合法的 JSON 对象，不要输出 Markdown、代码块围栏或任何解释文字。
+                2. 输出必须严格符合下面的 JSON Schema（Draft 2020-12）：
+                """);
+        String schema = window.getResponseSchema();
+        sb.append(schema == null ? "" : schema.trim()).append("\n");
+        sb.append("""
+                3. JSON 中所有知识库引用编号（如 [S1]、[S2]）必须写在字符串字段内，编号必须与知识库上下文一致。
+                """);
     }
 
     /** 构建当前用户消息：无图片时纯文本；带图片时组装视觉消息（TextContent + ImageContent）。 */

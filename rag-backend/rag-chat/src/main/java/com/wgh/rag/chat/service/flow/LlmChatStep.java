@@ -6,10 +6,12 @@ import com.wgh.rag.chat.service.prompt.ChatPromptAssembler;
 import com.wgh.rag.common.metrics.RagMetrics;
 import com.wgh.rag.llm.entity.LlmModel;
 import com.wgh.rag.llm.service.ModelRouter;
+import com.wgh.rag.llm.util.ResponseFormatSupport;
 import com.wgh.rag.tool.constant.ToolConstants;
 import com.wgh.rag.tool.fallback.ToolInvoker;
 import dev.langchain4j.data.message.ChatMessage;
 import dev.langchain4j.model.chat.request.ChatRequest;
+import dev.langchain4j.model.chat.request.ResponseFormat;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -83,10 +85,14 @@ final class LlmChatStep implements ChatTurnStep {
         ctx.messages.set(ctx.messages.size() - 1, currentUserMessage);
 
         try {
-            ctx.request = ChatRequest.builder()
+            ChatRequest.Builder requestBuilder = ChatRequest.builder()
                     .messages(new ArrayList<>(ctx.messages))
-                    .toolSpecifications(ctx.toolSpecs)
-                    .build();
+                    .toolSpecifications(ctx.toolSpecs);
+            // JSON 模式按请求透传 response_format；schema 由本地校验（DashScope 仅支持 json_object）
+            if (ResponseFormatSupport.isJsonFormat(ctx.responseFormat)) {
+                requestBuilder.responseFormat(ResponseFormat.JSON);
+            }
+            ctx.request = requestBuilder.build();
             ctx.maxToolRounds = ToolConstants.MAX_TOOL_ROUNDS;
             ctx.actualModel = actualModel;
             ctx.onModelSwitch = onModelSwitch;

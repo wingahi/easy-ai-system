@@ -83,6 +83,21 @@ public class ChatWindow extends BaseEntity {
     private Double temperature;
 
     /**
+     * 返回格式：TEXT / JSON_OBJECT / JSON_SCHEMA（默认 TEXT）
+     */
+    private String responseFormat;
+
+    /**
+     * JSON_SCHEMA 模式下使用的 JSON Schema 原文
+     */
+    private String responseSchema;
+
+    /**
+     * JSON Schema 名称（OpenAI response_format.json_schema.name），默认 wgh.output
+     */
+    private String responseSchemaName;
+
+    /**
      * RAG 评估方案：NONE / METRICS / LLM_JUDGE / BOTH
      */
     private String evaluationScheme;

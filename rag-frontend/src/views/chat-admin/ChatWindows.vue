@@ -35,6 +35,14 @@
             </div>
           </template>
         </el-table-column>
+        <el-table-column label="返回格式" width="110">
+          <template #default="{ row }">
+            <el-tag size="small"
+                    :type="row.responseFormat === 'JSON_SCHEMA' ? 'warning' : (row.responseFormat === 'JSON_OBJECT' ? 'success' : 'info')">
+              {{ responseFormatLabel(row.responseFormat) }}
+            </el-tag>
+          </template>
+        </el-table-column>
         <el-table-column label="分享" width="100">
           <template #default="{ row }">
             <el-tag v-if="row.shareEnabled" type="success">已开启</el-tag>
@@ -152,6 +160,26 @@
             支持 template:模板名 语法引用模板（可用变量：{{windowName}} / {{kbName}} / {{userName}}）
           </div>
         </el-form-item>
+        <el-form-item label="返回格式">
+          <el-select v-model="form.responseFormat" style="width:100%">
+            <el-option label="纯文本" value="TEXT" />
+            <el-option label="JSON 对象" value="JSON_OBJECT" />
+            <el-option label="JSON + Schema" value="JSON_SCHEMA" />
+          </el-select>
+          <div style="font-size:12px;color:#909399;margin-top:4px;line-height:1.4">
+            JSON 模式下引用编号（如 [S1]）需写在 JSON 字符串字段内；DashScope 仅支持 json_object，JSON + Schema 会降级为 json_object 并在本地做 Schema 校验
+          </div>
+        </el-form-item>
+        <template v-if="form.responseFormat === 'JSON_SCHEMA'">
+          <el-form-item label="Schema 名称">
+            <el-input v-model="form.responseSchemaName" placeholder="wgh.output" />
+          </el-form-item>
+          <el-form-item label="JSON Schema">
+            <el-input v-model="form.responseSchema" type="textarea" :rows="8"
+                      placeholder='{"type":"object","properties":{...},"required":[...]}' />
+            <div style="font-size:12px;color:#909399;margin-top:4px">Draft 2020-12；禁止外部 $ref，仅支持 #/ 内部引用</div>
+          </el-form-item>
+        </template>
         <el-form-item label="RAG 评估方案">
           <el-select v-model="form.evaluationScheme" style="width:100%" placeholder="选择评估方案">
             <el-option label="不启用" value="NONE" />
@@ -327,7 +355,8 @@ const form = reactive({
   queryTransformMode: 'NONE', rewriteModelId: null, semanticCacheEnabled: false,
   agentEnabled: 0, agentMaxSteps: 15, agentPlannerModelId: null,
   agentExecutorModelId: null, agentCriticModelIds: '[]',
-  agentReflectionThreshold: 7.0, agentHitlEnabled: 0, visibility: 'PRIVATE'
+  agentReflectionThreshold: 7.0, agentHitlEnabled: 0, visibility: 'PRIVATE',
+  responseFormat: 'TEXT', responseSchema: '', responseSchemaName: ''
 })
 const rules = {
   name: [{ required: true }],
@@ -371,6 +400,8 @@ const parseKbs = (json) => {
 // 查询变换模式展示文案；null 表示后端未设置（行为等同关闭，不可显示成 NONE）
 const QUERY_TRANSFORM_LABELS = { NONE: '关闭', REWRITE: '改写', MULTI_QUERY: '多查询', HYDE: 'HYDE' }
 const queryTransformLabel = (mode) => (mode ? (QUERY_TRANSFORM_LABELS[mode] || mode) : '未设置')
+const RESPONSE_FORMAT_LABELS = { TEXT: '纯文本', JSON_OBJECT: 'JSON', JSON_SCHEMA: 'JSON+Schema' }
+const responseFormatLabel = (format) => RESPONSE_FORMAT_LABELS[format || 'TEXT'] || format
 
 // ============ 工具按类型分组（下拉里用 tag 区分类型） ============
 const TOOL_TYPE_ORDER = ['SKILL', 'MCP', 'HTTP', 'FUNCTION_CALLING']
@@ -413,7 +444,8 @@ const openDialog = (row) => {
       queryTransformMode: 'NONE', rewriteModelId: null, semanticCacheEnabled: false,
       agentEnabled: 0, agentMaxSteps: 15, agentPlannerModelId: null,
       agentExecutorModelId: null, agentCriticModelIds: '[]',
-      agentReflectionThreshold: 7.0, agentHitlEnabled: 0, visibility: 'PRIVATE'
+      agentReflectionThreshold: 7.0, agentHitlEnabled: 0, visibility: 'PRIVATE',
+      responseFormat: 'TEXT', responseSchema: '', responseSchemaName: ''
     })
     selectedKbs.value = []
     selectedTools.value = []
@@ -436,6 +468,18 @@ const submit = async () => {
   // 执行模式映射：工作流模式绑定 workflowId 并关闭 Agent；Agent 模式关闭工作流
   form.workflowId = execMode.value === 'WORKFLOW' ? selectedWorkflowId.value : null
   form.agentEnabled = execMode.value === 'AGENT' ? 1 : 0
+  if (form.responseFormat === 'JSON_SCHEMA') {
+    if (!form.responseSchema || !form.responseSchema.trim()) {
+      ElMessage.warning('JSON + Schema 模式下请填写 JSON Schema')
+      return
+    }
+    try {
+      JSON.parse(form.responseSchema)
+    } catch (e) {
+      ElMessage.error('JSON Schema 不是合法 JSON')
+      return
+    }
+  }
   submitting.value = true
   try {
     if (editing.value) { form.id = editing.value.id; await windowUpdate(form) }

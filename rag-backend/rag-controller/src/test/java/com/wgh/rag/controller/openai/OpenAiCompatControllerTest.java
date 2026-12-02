@@ -8,6 +8,7 @@ import com.wgh.rag.chat.service.RagChatService;
 import com.wgh.rag.common.exception.BusinessException;
 import com.wgh.rag.common.result.PageResult;
 import com.wgh.rag.common.result.ResultCode;
+import com.wgh.rag.common.security.LoginUser;
 import com.wgh.rag.execution.event.ExecutionStreamSink;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -52,7 +53,8 @@ class OpenAiCompatControllerTest {
         windowService = mock(ChatWindowService.class);
         ragChatService = mock(RagChatService.class);
         OpenAiCompatController controller =
-                new OpenAiCompatController(windowService, ragChatService, new ObjectMapper());
+                new OpenAiCompatController(windowService, ragChatService, new ObjectMapper(),
+                        mock(com.wgh.rag.llm.service.LlmModelService.class));
         mockMvc = MockMvcBuilders.standaloneSetup(controller)
                 .setControllerAdvice(new OpenAiErrorHandler())
                 .build();
@@ -63,13 +65,15 @@ class OpenAiCompatControllerTest {
     @AfterEach
     void tearDown() {
         SecurityContextHolder.clearContext();
+        LoginUser.clear();
     }
 
     @Test
     void shouldReturnOpenAiCompletionForNonStreamingRequest() throws Exception {
         when(windowService.getVisible(1L)).thenReturn(window());
         when(windowService.createSession(eq(1L), anyString())).thenReturn(session(99L));
-        when(ragChatService.streamChat(eq(1L), eq(99L), eq("你好"), eq(true), any(), any()))
+        when(ragChatService.streamChat(eq(1L), eq(99L), eq("你好"), eq(true), any(), any(),
+                any(), any(), any(), any()))
                 .thenAnswer(emitterProducing("你", "好"));
 
         MvcResult result = mockMvc.perform(post("/v1/chat/completions")
@@ -98,7 +102,8 @@ class OpenAiCompatControllerTest {
     void shouldStreamOpenAiChunksIncrementally() throws Exception {
         when(windowService.getVisible(1L)).thenReturn(window());
         when(windowService.createSession(eq(1L), anyString())).thenReturn(session(99L));
-        when(ragChatService.streamChat(eq(1L), eq(99L), eq("你好"), eq(true), any(), any()))
+        when(ragChatService.streamChat(eq(1L), eq(99L), eq("你好"), eq(true), any(), any(),
+                any(), any(), any(), any()))
                 .thenAnswer(emitterProducing("你", "好"));
 
         MvcResult result = mockMvc.perform(post("/v1/chat/completions")
@@ -123,6 +128,36 @@ class OpenAiCompatControllerTest {
                 .contains("\"delta\":{\"content\":\"好\"}")
                 .contains("\"finish_reason\":\"stop\"")
                 .contains("data: [DONE]");
+    }
+
+    @Test
+    void shouldAcceptApiKeyIdentityEvenWhenLoginUserIsKeyCreator() throws Exception {
+        // 回归：过滤器会把 LoginUser.username 设为 key 创建人（如 admin），
+        // 而认证主体仍是 api_<keyId>；chat 不应因此被误判为非法鉴权。
+        LoginUser creator = new LoginUser();
+        creator.setUsername("admin");
+        creator.setTenantId("default");
+        LoginUser.set(creator);
+
+        when(windowService.getVisible(1L)).thenReturn(window());
+        when(windowService.createSession(eq(1L), anyString())).thenReturn(session(99L));
+        when(ragChatService.streamChat(eq(1L), eq(99L), eq("你好"), eq(true), any(), any(),
+                any(), any(), any(), any()))
+                .thenAnswer(emitterProducing("你", "好"));
+
+        MvcResult result = mockMvc.perform(post("/v1/chat/completions")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"model":"wgh-window-1","messages":[{"role":"user","content":"你好"}]}
+                                """))
+                .andExpect(request().asyncStarted())
+                .andReturn();
+        result.getAsyncResult(10_000L);
+
+        mockMvc.perform(asyncDispatch(result))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.choices[0].message.content").value("你好"))
+                .andExpect(jsonPath("$.wgh_session_id").value(99));
     }
 
     @Test
@@ -158,7 +193,8 @@ class OpenAiCompatControllerTest {
     void shouldMapQuotaExceededToRateLimitError() throws Exception {
         when(windowService.getVisible(1L)).thenReturn(window());
         when(windowService.createSession(eq(1L), anyString())).thenReturn(session(99L));
-        when(ragChatService.streamChat(eq(1L), eq(99L), eq("hi"), eq(true), any(), any()))
+        when(ragChatService.streamChat(eq(1L), eq(99L), eq("hi"), eq(true), any(), any(),
+                any(), any(), any(), any()))
                 .thenThrow(new BusinessException(ResultCode.QUOTA_EXCEEDED, "配额已用尽"));
 
         mockMvc.perform(post("/v1/chat/completions")

@@ -19,7 +19,15 @@ import java.util.Set;
  */
 public final class ChatCitationAssembler {
 
+    /** 引用片段全文的长度上限，避免 sources 事件过大。 */
+    private static final int SOURCE_CONTENT_MAX_CHARS = 4000;
+
     private ChatCitationAssembler() {
+    }
+
+    private static String clip(String text, int max) {
+        if (text == null) return null;
+        return text.length() <= max ? text : text.substring(0, max);
     }
 
     /** 构建引用来源列表：按文档去重（保留最高分），并补齐 chunk 级定位字段。 */
@@ -39,6 +47,8 @@ public final class ChatCitationAssembler {
             source.put("charEnd", metaInt(segment, "charEnd"));
             source.put("score", match.score());
             source.put("snippet", metaString(segment, "snippet"));
+            // 片段全文：供调用方校验引用是否真的落在检索到的知识片段内
+            source.put("content", clip(segment.text(), SOURCE_CONTENT_MAX_CHARS));
 
             Map<String, Object> prev = byFile.get(key);
             double score = match.score() == null ? 0d : match.score();

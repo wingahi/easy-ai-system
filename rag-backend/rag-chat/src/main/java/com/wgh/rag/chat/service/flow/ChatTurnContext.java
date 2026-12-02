@@ -48,6 +48,10 @@ public final class ChatTurnContext {
     final Runnable outputHook;
     /** 本轮收口回调（有产出结算 / 无产出退款），只在「不可能再产出」时执行一次；可为 null。 */
     final Runnable completionHook;
+    /** 本轮最终回答的返回格式（已按「请求 > 窗口」与 provider 能力解析） */
+    final String responseFormat;
+    final String responseSchema;
+    final String responseSchemaName;
 
     // ===== 步骤派生状态 =====
     List<Long> kbIds = List.of();
@@ -66,6 +70,8 @@ public final class ChatTurnContext {
     // ===== 流式执行状态 =====
     ChatRequest request;
     int maxToolRounds;
+    /** 返回格式校验是否已重试过（最多一次） */
+    boolean formatRetried;
     final ChatTurnState state = new ChatTurnState();
     AtomicReference<LlmModel> actualModel = new AtomicReference<>();
     BiConsumer<LlmModel, String> onModelSwitch;
@@ -91,6 +97,9 @@ public final class ChatTurnContext {
         this.cancellation = builder.cancellation;
         this.outputHook = builder.outputHook;
         this.completionHook = builder.completionHook;
+        this.responseFormat = builder.responseFormat;
+        this.responseSchema = builder.responseSchema;
+        this.responseSchemaName = builder.responseSchemaName;
     }
 
     /**
@@ -152,6 +161,9 @@ public final class ChatTurnContext {
         private ChatStreamCancellation cancellation;
         private Runnable outputHook;
         private Runnable completionHook;
+        private String responseFormat;
+        private String responseSchema;
+        private String responseSchemaName;
 
         public Builder window(ChatWindow window) {
             this.window = window;
@@ -215,6 +227,21 @@ public final class ChatTurnContext {
 
         public Builder completionHook(Runnable completionHook) {
             this.completionHook = completionHook;
+            return this;
+        }
+
+        public Builder responseFormat(String responseFormat) {
+            this.responseFormat = responseFormat;
+            return this;
+        }
+
+        public Builder responseSchema(String responseSchema) {
+            this.responseSchema = responseSchema;
+            return this;
+        }
+
+        public Builder responseSchemaName(String responseSchemaName) {
+            this.responseSchemaName = responseSchemaName;
             return this;
         }
 

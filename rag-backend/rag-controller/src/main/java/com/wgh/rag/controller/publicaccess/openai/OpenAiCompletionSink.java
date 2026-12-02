@@ -10,6 +10,7 @@ import lombok.extern.slf4j.Slf4j;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -48,6 +49,7 @@ final class OpenAiCompletionSink implements OpenAiSseTap.EventSink {
     private volatile BusinessException failure;
     private volatile OutputStream output;
     private volatile boolean writeBroken;
+    private volatile List<Map<String, Object>> sources = List.of();
 
     OpenAiCompletionSink(ObjectMapper objectMapper, String completionId, long created, String model,
                          Long sessionId, String promptText, boolean streaming, boolean includeUsage) {
@@ -97,6 +99,19 @@ final class OpenAiCompletionSink implements OpenAiSseTap.EventSink {
                 }
                 finishNormally();
             }
+            case ChatEvents.SOURCES -> {
+                if (payload instanceof List<?> list) {
+                    List<Map<String, Object>> captured = new ArrayList<>();
+                    for (Object item : list) {
+                        if (item instanceof Map<?, ?> map) {
+                            Map<String, Object> copy = new LinkedHashMap<>();
+                            map.forEach((key, value) -> copy.put(String.valueOf(key), value));
+                            captured.add(copy);
+                        }
+                    }
+                    sources = captured;
+                }
+            }
             case ChatEvents.ERROR -> {
                 String message = data == null ? null : asString(data.get("text"));
                 fail(message == null || message.isBlank() ? "生成失败" : message);
@@ -137,6 +152,11 @@ final class OpenAiCompletionSink implements OpenAiSseTap.EventSink {
 
     String contentText() {
         return fullResponse != null ? fullResponse : content.toString();
+    }
+
+    /** 本次生成实际检索到的 KB 片段（sources 事件），供调用方做引用落地校验。 */
+    List<Map<String, Object>> sources() {
+        return sources;
     }
 
     Map<String, Object> usage() {
