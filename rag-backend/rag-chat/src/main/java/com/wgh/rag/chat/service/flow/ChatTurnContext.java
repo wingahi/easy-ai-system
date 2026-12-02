@@ -48,7 +48,7 @@ public final class ChatTurnContext {
     final Runnable outputHook;
     /** 本轮收口回调（有产出结算 / 无产出退款），只在「不可能再产出」时执行一次；可为 null。 */
     final Runnable completionHook;
-    /** 本轮最终回答的返回格式（已按「请求 > 窗口」与 provider 能力解析） */
+    /** 本轮最终回答的返回格式（按「请求 > 窗口」解析；JSON_SCHEMA 的 schema 始终在本地校验） */
     final String responseFormat;
     final String responseSchema;
     final String responseSchemaName;

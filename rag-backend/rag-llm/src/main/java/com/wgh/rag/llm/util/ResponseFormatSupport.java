@@ -6,8 +6,8 @@ import java.util.Set;
 /**
  * 聊天窗口返回格式（TEXT / JSON_OBJECT / JSON_SCHEMA）与上游 provider 能力映射。
  *
- * <p>DashScope 只支持 {@code json_object}，不支持 {@code json_schema}；
- * 窗口默认 JSON_SCHEMA 时会降级为 JSON_OBJECT 并依赖本地 schema 校验，
+ * <p>DashScope 只支持 {@code json_object}，不支持原生 {@code json_schema}；窗口配置为
+ * JSON_SCHEMA 时上行仍以 JSON 模式调用，但 schema 始终由本地校验（不因 provider 能力丢弃），
  * 客户端显式请求 json_schema 而 provider 不支持时由入口返回 400。</p>
  */
 public final class ResponseFormatSupport {
@@ -47,17 +47,5 @@ public final class ResponseFormatSupport {
 
     public static boolean supportsJsonSchema(String provider) {
         return provider != null && JSON_SCHEMA_PROVIDERS.contains(provider.trim().toUpperCase(Locale.ROOT));
-    }
-
-    /**
-     * 按 provider 能力降级：仅当窗口配置为 JSON_SCHEMA 且 provider 不支持 schema 时降为 JSON_OBJECT。
-     * 客户端显式请求的 json_schema 不走本方法，由入口直接返回 400。
-     */
-    public static String degradeIfUnsupported(String provider, String format) {
-        String normalized = normalize(format);
-        if (JSON_SCHEMA.equals(normalized) && !supportsJsonSchema(provider)) {
-            return JSON_OBJECT;
-        }
-        return normalized;
     }
 }

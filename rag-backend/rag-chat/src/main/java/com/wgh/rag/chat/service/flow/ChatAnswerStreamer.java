@@ -270,10 +270,7 @@ final class ChatAnswerStreamer {
                 }
             }
             if (!result.valid()) {
-                log.warn("返回内容不满足 {} 格式，拒绝完成: {}", ctx.responseFormat, result.error());
-                ctx.events.send(ChatEvents.ERROR, Map.of(
-                        "code", "RESPONSE_FORMAT_INVALID",
-                        "text", "返回内容不符合 " + ctx.responseFormat + " 格式: " + result.error()));
+                failResponseFormat(ctx, result.error());
                 return;
             }
             answer = result.normalized();
@@ -338,6 +335,19 @@ final class ChatAnswerStreamer {
             // 流正常结束：本轮不可能再产出，收口（有产出结算 / 无产出退款）
             ctx.completeTurn();
         }
+    }
+
+    /**
+     * 返回格式校验失败终态：下发错误、关闭事件流并执行本轮收口（有产出结算 / 无产出退款），
+     * 与「全部模型失败」等终态路径保持一致，避免 SSE 连接等待超时、无产出时跳过即时退款。
+     */
+    void failResponseFormat(ChatTurnContext ctx, String error) {
+        log.warn("返回内容不满足 {} 格式，拒绝完成: {}", ctx.responseFormat, error);
+        ctx.events.sendQuietly(ChatEvents.ERROR, Map.of(
+                "code", "RESPONSE_FORMAT_INVALID",
+                "text", "返回内容不符合 " + ctx.responseFormat + " 格式: " + error));
+        ctx.events.completeQuietly();
+        ctx.completeTurn();
     }
 
     /** JSON_SCHEMA 校验失败时的一次同步重试（非流式模型 + JSON 模式）。 */

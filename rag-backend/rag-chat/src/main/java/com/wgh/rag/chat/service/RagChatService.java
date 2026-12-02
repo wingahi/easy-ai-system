@@ -132,21 +132,16 @@ public class RagChatService {
             throw new BusinessException("聊天窗口不可用");
         }
 
-        // 返回格式：请求 > 窗口；窗口默认 JSON_SCHEMA 但上游不支持时降级为 JSON_OBJECT
+        // 返回格式：请求 > 窗口；JSON_SCHEMA 不因 provider 能力降级，schema 始终在本地校验
         final String provider = resolveModelProvider(window);
-        final String responseFormat = ResponseFormatSupport.degradeIfUnsupported(provider,
-                requestedResponseFormat != null ? requestedResponseFormat : window.getResponseFormat());
-        final boolean jsonSchema = ResponseFormatSupport.JSON_SCHEMA.equals(responseFormat);
-        final String responseSchema = jsonSchema
-                ? (requestedResponseSchema != null ? requestedResponseSchema : window.getResponseSchema())
-                : null;
-        final String responseSchemaName = jsonSchema
-                ? (requestedResponseSchemaName != null ? requestedResponseSchemaName : window.getResponseSchemaName())
-                : null;
-        if (ResponseFormatSupport.JSON_SCHEMA.equals(ResponseFormatSupport.normalize(
-                requestedResponseFormat != null ? requestedResponseFormat : window.getResponseFormat()))
-                && !ResponseFormatSupport.JSON_SCHEMA.equals(responseFormat)) {
-            log.warn("上游 provider={} 不支持 json_schema，窗口 {} 降级为 JSON_OBJECT + 本地 schema 校验",
+        final ResponseSettings settings = resolveResponseSettings(window,
+                requestedResponseFormat, requestedResponseSchema, requestedResponseSchemaName);
+        final String responseFormat = settings.format();
+        final String responseSchema = settings.schema();
+        final String responseSchemaName = settings.schemaName();
+        if (ResponseFormatSupport.JSON_SCHEMA.equals(responseFormat)
+                && !ResponseFormatSupport.supportsJsonSchema(provider)) {
+            log.warn("上游 provider={} 不支持原生 json_schema，窗口 {} 上行使用 JSON 模式并在本地做 schema 校验",
                     provider, window.getId());
         }
 
@@ -339,6 +334,25 @@ public class RagChatService {
             log.warn("解析窗口 {} 的模型 provider 失败: {}", window.getId(), e.getMessage());
             return null;
         }
+    }
+
+    /**
+     * 解析本轮返回格式：请求级优先于窗口配置；JSON_SCHEMA 不因 provider 能力降级，
+     * schema/schemaName 仅在 JSON_SCHEMA 下保留，供本地校验使用。
+     */
+    static ResponseSettings resolveResponseSettings(ChatWindow window, String requestedFormat,
+                                                    String requestedSchema, String requestedSchemaName) {
+        String format = ResponseFormatSupport.normalize(
+                requestedFormat != null ? requestedFormat : window.getResponseFormat());
+        boolean jsonSchema = ResponseFormatSupport.JSON_SCHEMA.equals(format);
+        return new ResponseSettings(
+                format,
+                jsonSchema ? (requestedSchema != null ? requestedSchema : window.getResponseSchema()) : null,
+                jsonSchema ? (requestedSchemaName != null ? requestedSchemaName : window.getResponseSchemaName()) : null);
+    }
+
+    /** 本轮返回格式解析结果；schema 相关字段仅在 JSON_SCHEMA 下非空。 */
+    record ResponseSettings(String format, String schema, String schemaName) {
     }
 
     /**

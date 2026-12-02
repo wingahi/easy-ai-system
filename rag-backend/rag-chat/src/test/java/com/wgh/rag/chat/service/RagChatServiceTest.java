@@ -1,5 +1,6 @@
 package com.wgh.rag.chat.service;
 
+import com.wgh.rag.chat.entity.ChatWindow;
 import dev.langchain4j.data.document.Metadata;
 import dev.langchain4j.data.segment.TextSegment;
 import dev.langchain4j.store.embedding.EmbeddingMatch;
@@ -54,6 +55,52 @@ class RagChatServiceTest {
         assertThat(context).startsWith("[S1] 【来源: 手册库 - manual.pdf】")
                 .contains("[S2] 【来源: 手册库 - guide.pdf】")
                 .doesNotContain("[S3]");
+    }
+
+    @Test
+    @DisplayName("JSON_SCHEMA 不因 provider 能力丢弃 schema，始终保留给本地校验")
+    void resolveResponseSettings_keepsSchemaForLocalValidation() {
+        ChatWindow window = new ChatWindow();
+        window.setResponseFormat("JSON_SCHEMA");
+        window.setResponseSchema("{\"type\":\"object\"}");
+        window.setResponseSchemaName("rule.output");
+
+        RagChatService.ResponseSettings settings =
+                RagChatService.resolveResponseSettings(window, null, null, null);
+
+        assertThat(settings.format()).isEqualTo("JSON_SCHEMA");
+        assertThat(settings.schema()).isEqualTo("{\"type\":\"object\"}");
+        assertThat(settings.schemaName()).isEqualTo("rule.output");
+    }
+
+    @Test
+    @DisplayName("请求级 JSON_SCHEMA 覆盖窗口配置并保留请求 schema")
+    void resolveResponseSettings_requestOverridesWindow() {
+        ChatWindow window = new ChatWindow();
+        window.setResponseFormat("TEXT");
+
+        RagChatService.ResponseSettings settings = RagChatService.resolveResponseSettings(
+                window, "JSON_SCHEMA", "{\"type\":\"object\",\"required\":[\"a\"]}", "out");
+
+        assertThat(settings.format()).isEqualTo("JSON_SCHEMA");
+        assertThat(settings.schema()).contains("required");
+        assertThat(settings.schemaName()).isEqualTo("out");
+    }
+
+    @Test
+    @DisplayName("非 JSON_SCHEMA 模式清空 schema 字段")
+    void resolveResponseSettings_clearsSchemaForJsonObject() {
+        ChatWindow window = new ChatWindow();
+        window.setResponseFormat("JSON_OBJECT");
+        window.setResponseSchema("{\"type\":\"object\"}");
+        window.setResponseSchemaName("out");
+
+        RagChatService.ResponseSettings settings =
+                RagChatService.resolveResponseSettings(window, null, null, null);
+
+        assertThat(settings.format()).isEqualTo("JSON_OBJECT");
+        assertThat(settings.schema()).isNull();
+        assertThat(settings.schemaName()).isNull();
     }
 
     private TextSegment segment(Long fileId, String fileName, int chunkIndex,

@@ -22,12 +22,9 @@ class ResponseFormatSupportTest {
     }
 
     @Test
-    void dashScopeDegradesSchemaToJsonObject() {
-        assertThat(ResponseFormatSupport.degradeIfUnsupported("DASHSCOPE", ResponseFormatSupport.JSON_SCHEMA))
-                .isEqualTo(ResponseFormatSupport.JSON_OBJECT);
-        assertThat(ResponseFormatSupport.degradeIfUnsupported("DASHSCOPE", ResponseFormatSupport.JSON_OBJECT))
-                .isEqualTo(ResponseFormatSupport.JSON_OBJECT);
-        assertThat(ResponseFormatSupport.degradeIfUnsupported("OPENAI", ResponseFormatSupport.JSON_SCHEMA))
-                .isEqualTo(ResponseFormatSupport.JSON_SCHEMA);
+    void providerCapabilityOnlyGatesExplicitJsonSchema() {
+        assertThat(ResponseFormatSupport.supportsJsonSchema("DASHSCOPE")).isFalse();
+        assertThat(ResponseFormatSupport.supportsJsonSchema("openai")).isTrue();
+        assertThat(ResponseFormatSupport.supportsJsonSchema(null)).isFalse();
     }
 }
