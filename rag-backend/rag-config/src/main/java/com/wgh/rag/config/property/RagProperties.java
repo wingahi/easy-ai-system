@@ -4,6 +4,9 @@ import lombok.Data;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.context.annotation.Configuration;
 
+import java.util.HashMap;
+import java.util.Map;
+
 /**
  * RAG 相关配置属性
  */
@@ -36,6 +39,19 @@ public class RagProperties {
      * 语义缓存
      */
     private Cache cache = new Cache();
+
+    /**
+     * 检索 query 送入 embedding 模型前的输入上限（按模型名配置）
+     */
+    private Embedding embedding = new Embedding();
+
+    @Data
+    public static class Embedding {
+        /** 模型名 → 最大输入 token；未命中时使用 defaultMaxInputTokens */
+        private Map<String, Integer> maxInputTokens = new HashMap<>();
+        /** 默认最大输入 token（保守兜底） */
+        private Integer defaultMaxInputTokens = 2048;
+    }
 
     @Data
     public static class Retrieve {

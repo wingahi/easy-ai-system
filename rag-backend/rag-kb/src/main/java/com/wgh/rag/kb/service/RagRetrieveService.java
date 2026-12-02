@@ -12,9 +12,13 @@ import com.wgh.rag.kb.port.KeywordFilter;
 import com.wgh.rag.kb.port.KeywordHit;
 import com.wgh.rag.kb.port.KeywordSearchPort;
 import com.wgh.rag.kb.port.VectorStorePort;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.wgh.rag.kb.port.vector.VectorFilter;
 import com.wgh.rag.kb.port.vector.VectorMatch;
+import com.wgh.rag.llm.entity.EmbeddingModelConfig;
 import com.wgh.rag.llm.factory.ModelCacheManager;
+import com.wgh.rag.llm.mapper.EmbeddingModelMapper;
 import dev.langchain4j.data.document.Metadata;
 import dev.langchain4j.data.embedding.Embedding;
 import dev.langchain4j.data.segment.TextSegment;
@@ -43,6 +47,12 @@ public class RagRetrieveService {
     /** Rerank 开启时的候选放大倍数与上限 */
     private static final int RERANK_CANDIDATE_FACTOR = 3;
     private static final int RERANK_CANDIDATE_MAX = 30;
+    /** 截断预算安全系数：只用到模型上限的 90%，覆盖分词误差 */
+    private static final double EMBEDDING_INPUT_SAFETY_RATIO = 0.9;
+    /** 模型配置缺失时的保守兜底上限 */
+    private static final int DEFAULT_EMBEDDING_MAX_INPUT_TOKENS = 2048;
+    /** 判定 query 压缩用的 JSON 解析器（只读，线程安全） */
+    private static final ObjectMapper QUERY_COMPRESS_MAPPER = new ObjectMapper();
 
     private final KnowledgeBaseMapper knowledgeBaseMapper;
     private final ModelCacheManager modelCacheManager;
@@ -56,6 +66,10 @@ public class RagRetrieveService {
     /** RRF 权重配置；字段注入避免改变既有构造器签名，未注入时使用默认权重。 */
     @Autowired(required = false)
     private RetrievalFusionProperties fusionProperties;
+
+    /** 嵌入模型配置读取；字段注入避免改变既有构造器签名，未注入时按默认上限截断。 */
+    @Autowired(required = false)
+    private EmbeddingModelMapper embeddingModelMapper;
 
     /**
      * 多知识库联合检索（默认配置，不做增强）
@@ -157,10 +171,11 @@ public class RagRetrieveService {
                 log.warn("EmbeddingModel id={} 不可用，跳过 {} 个知识库", entry.getKey(), entry.getValue().size());
                 continue;
             }
-            // 同组共享 embedding 模型，逐查询 embed 一次
+            // 同组共享 embedding 模型，逐查询 embed 一次；超长 query 先按模型输入上限截断
+            Long embeddingModelId = entry.getKey();
             List<Embedding> queryEmbeddings = new ArrayList<>(vectorQueries.size());
             for (String vq : vectorQueries) {
-                queryEmbeddings.add(embeddingModel.embed(vq).content());
+                queryEmbeddings.add(embeddingModel.embed(prepareQueryForEmbedding(vq, embeddingModelId)).content());
             }
             List<List<EmbeddingMatch<TextSegment>>> variantLists = new ArrayList<>();
             for (int i = 0; i < vectorQueries.size(); i++) variantLists.add(new ArrayList<>());
@@ -330,6 +345,169 @@ public class RagRetrieveService {
         meta.put("kbName", resolved);
         return new EmbeddingMatch<>(match.score(), match.embeddingId(), match.embedding(),
                 TextSegment.from(segment.text(), Metadata.from(meta)));
+    }
+
+    /**
+     * 检索 query 送入 embedding 前先做本地确定性压缩，保留 ruleId/规则名/关键词/窗口证据等检索信号；
+     * 压缩后仍超模型上限时，回退到逐 code point 的安全截断兜底。
+     */
+    private String prepareQueryForEmbedding(String query, Long embeddingModelId) {
+        if (query == null || query.isEmpty()) return query;
+        String modelName = resolveEmbeddingModelName(embeddingModelId);
+        int limitTokens = resolveEmbeddingMaxInputTokens(modelName);
+        long budgetUnits = Math.max(1, (long) Math.floor(limitTokens * EMBEDDING_INPUT_SAFETY_RATIO));
+        if (estimateTokenUnits(query) <= budgetUnits) return query;
+
+        long startedAt = System.nanoTime();
+        String compressed = compressQuery(query, (int) budgetUnits);
+        int compressedChars = compressed == null ? 0 : compressed.length();
+        String prepared = compressed == null || compressed.isEmpty() ? query : compressed;
+        boolean fallbackTruncated = false;
+        if (estimateTokenUnits(prepared) > budgetUnits) {
+            prepared = truncateToBudget(prepared, budgetUnits);
+            fallbackTruncated = true;
+        }
+        long elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L;
+        log.warn("embedding query 已压缩: modelId={}, model={}, limitTokens={}, originalChars={}, "
+                        + "compressedChars={}, finalChars={}, elapsedMs={}, fallbackTruncated={}",
+                embeddingModelId, modelName, limitTokens, query.length(), compressedChars,
+                prepared.length(), elapsedMs, fallbackTruncated);
+        return prepared;
+    }
+
+    /**
+     * 本地确定性压缩：判定 query 是 JSON 时，仅保留 ruleId、规则名、分类/严重度、
+     * 关键词、正反例要点、窗口转写/OCR/视觉信号等检索信号，丢弃阈值等冗余字段。
+     * 非 JSON 或解析失败返回 null，交由截断兜底。
+     */
+    private String compressQuery(String query, int budgetChars) {
+        try {
+            JsonNode root = QUERY_COMPRESS_MAPPER.readTree(query);
+            if (root == null || !root.isObject()) return null;
+            JsonNode window = root.path("window");
+            // 兼容两种结构：rulePack 在顶层，或嵌套在 window 内
+            JsonNode rulePack = window.has("rulePack") ? window.path("rulePack") : root.path("rulePack");
+            JsonNode rules = rulePack.path("rules");
+            if (!rules.isArray() || rules.size() == 0) return null;
+
+            // 先保留较多细节；若仍超预算，退化为只保留 ruleId/规则名/关键词/实体等强检索信号
+            String rich = assembleCompressedQuery(root, window, rules, rulePack, true);
+            if (rich.codePointCount(0, rich.length()) <= budgetChars) return rich;
+            return assembleCompressedQuery(root, window, rules, rulePack, false);
+        } catch (Exception e) {
+            log.debug("query 压缩失败，回退截断兜底: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    private String assembleCompressedQuery(JsonNode root, JsonNode window, JsonNode rules,
+                                           JsonNode rulePack, boolean rich) {
+        StringBuilder sb = new StringBuilder(rich ? 3072 : 1536);
+        sb.append("task=").append(root.path("taskId").asText(""))
+                .append(" pack=").append(root.path("rulePackId").asText(rulePack.path("rulePackId").asText("")))
+                .append(' ').append(root.path("rulePackVersion").asText(rulePack.path("version").asText("")))
+                .append(" instruction=").append(clip(root.path("instruction").asText(""), rich ? 120 : 60))
+                .append('\n');
+        for (JsonNode rule : rules) {
+            sb.append("rule ").append(rule.path("ruleId").asText(""))
+                    .append(" | ").append(rule.path("title").asText(""))
+                    .append(" | ").append(rule.path("category").asText(""))
+                    .append('/').append(rule.path("subCategory").asText(""))
+                    .append(" | ").append(rule.path("severity").asText(""))
+                    .append(" | kw=").append(textArray(rule.path("match").path("anyKeywords"), rich ? 12 : 8, 24))
+                    .append(" | ocrKw=").append(textArray(rule.path("match").path("ocrKeywords"), rich ? 8 : 6, 24));
+            if (rich) {
+                sb.append(" | guidance=").append(clip(rule.path("promptGuidance").asText(""), 120))
+                        .append(" | pos=").append(textArray(rule.path("positiveExamples"), 2, 80))
+                        .append(" | neg=").append(textArray(rule.path("negativeExamples"), 1, 80));
+            }
+            sb.append('\n');
+        }
+        sb.append("window seg=").append(window.path("segmentId").asText(""))
+                .append(" ms=").append(window.path("startMs").asLong()).append('-')
+                .append(window.path("endMs").asLong())
+                .append(" transcript=").append(clip(window.path("transcript").asText(""), rich ? 200 : 120))
+                .append(" ocr=").append(clip(window.path("ocrText").asText(""), rich ? 120 : 80))
+                .append(" flags=").append(textArray(window.path("visualFlags"), 10, 24));
+        JsonNode persons = window.path("signals").path("persons");
+        if (persons.isArray() && persons.size() > 0) {
+            sb.append(" persons=");
+            int count = Math.min(persons.size(), rich ? 3 : 2);
+            for (int i = 0; i < count; i++) {
+                JsonNode person = persons.get(i);
+                if (i > 0) sb.append(';');
+                sb.append(person.path("personKey").asText(""))
+                        .append(":face=").append(person.path("faceVisible").asBoolean(false))
+                        .append(",gaze=").append(person.path("gaze").path("onCamera").asBoolean(false))
+                        .append(",gesture=").append(person.path("gesture").path("label").asText(""));
+            }
+        }
+        return sb.toString();
+    }
+
+    private static String clip(String text, int maxChars) {
+        if (text == null) return "";
+        return text.length() <= maxChars ? text : text.substring(0, maxChars) + "…";
+    }
+
+    private static String textArray(JsonNode array, int maxItems, int maxCharsPerItem) {
+        if (array == null || !array.isArray() || array.size() == 0) return "[]";
+        StringBuilder sb = new StringBuilder("[");
+        int count = Math.min(array.size(), maxItems);
+        for (int i = 0; i < count; i++) {
+            if (i > 0) sb.append(',');
+            sb.append(clip(array.get(i).asText(""), maxCharsPerItem));
+        }
+        return sb.append(']').toString();
+    }
+
+    /** 逐 code point 截断到预算内，不会切断多字节字符或代理对。 */
+    private String truncateToBudget(String query, long budgetUnits) {
+        StringBuilder kept = new StringBuilder(Math.min(query.length(), (int) Math.min(budgetUnits * 2, Integer.MAX_VALUE)));
+        long usedUnits = 0;
+        int index = 0;
+        while (index < query.length()) {
+            int codePoint = query.codePointAt(index);
+            int cost = tokenUnitsOf(codePoint);
+            if (usedUnits + cost > budgetUnits) break;
+            kept.appendCodePoint(codePoint);
+            usedUnits += cost;
+            index += Character.charCount(codePoint);
+        }
+        return kept.toString();
+    }
+
+    private String resolveEmbeddingModelName(Long embeddingModelId) {
+        if (embeddingModelMapper == null) return null;
+        try {
+            EmbeddingModelConfig config = embeddingModelMapper.selectById(embeddingModelId);
+            return config != null ? config.getModelName() : null;
+        } catch (RuntimeException e) {
+            log.warn("读取 embedding 模型配置失败, modelId={}: {}", embeddingModelId, e.getMessage());
+            return null;
+        }
+    }
+
+    private int resolveEmbeddingMaxInputTokens(String modelName) {
+        RagProperties.Embedding embedding = ragProperties.getEmbedding();
+        if (embedding != null) {
+            if (modelName != null && embedding.getMaxInputTokens() != null) {
+                Integer configured = embedding.getMaxInputTokens().get(modelName);
+                if (configured != null && configured > 0) return configured;
+            }
+            Integer fallback = embedding.getDefaultMaxInputTokens();
+            if (fallback != null && fallback > 0) return fallback;
+        }
+        return DEFAULT_EMBEDDING_MAX_INPUT_TOKENS;
+    }
+
+    /** 保守估算：每个 code point 记 1 token，确保不会低估上游分词后长度。 */
+    private static int tokenUnitsOf(int codePoint) {
+        return 1;
+    }
+
+    private static long estimateTokenUnits(String text) {
+        return text.codePointCount(0, text.length());
     }
 
     /**

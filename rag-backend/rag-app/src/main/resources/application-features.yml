@@ -115,6 +115,17 @@ wgh:
   # 今日新增：摘要与 TTL/容量清理；enabled/top-k/min-score/max-tokens 为既有项，不在此重复。
   # -------------------------------------------------------------------
   rag:
+    # -----------------------------------------------------------------
+    # 检索 query 送入 embedding 前的输入上限（RagProperties.Embedding，
+    # 前缀 wgh.rag.embedding）；按模型名取上限，未命中用 default。
+    # -----------------------------------------------------------------
+    embedding:
+      default-max-input-tokens: 2048
+      max-input-tokens:
+        text-embedding-v2: 2048
+        text-embedding-v3: 8192
+        text-embedding-v4: 8192
+
     memory:
       # ===== 摘要（AgentMemorySummarizer） =====
       llm-summary-enabled: false        # 是否用 LLM 生成记忆摘要；关闭或失败时回退截断
